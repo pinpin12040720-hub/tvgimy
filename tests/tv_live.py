@@ -79,6 +79,19 @@ ST = ("(function(){var t=window.__tvgimy;if(!t)return {mod:false,url:location.hr
       "native:!!(document.fullscreenElement||document.webkitFullscreenElement),cur:c&&getComputedStyle(c).display,cx:t.cursor.x,cy:t.cursor.y,"
       "ui:!!document.getElementById('tvgimy-ui'),osd:t.osd&&t.osd.on,row:t.osd&&t.osd.row,idx:t.osd&&t.osd.idx,vs:t.vs&&t.vs(),log:(JSON.parse(localStorage.getItem('tvgimy.log')||'[]')).slice(-4).map(function(e){return e.type+' '+e.detail})}})()")
 
+SHOTDIR = os.environ.get("TVSHOT", "")
+
+
+def shot(name):
+    """screenshot of the TV page (CDP) → SHOTDIR/name.jpg (the video plane may come out black)"""
+    if not SHOTDIR: return
+    subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f"cd /root/tvdbg && node shot.js {PORT} - /tmp/s.jpg"], capture_output=True, timeout=60)
+    subprocess.run(["scp", "-q", "-o", "ProxyJump=win7", "-P", "22222", "root@192.168.50.248:/tmp/s.jpg", os.path.join(SHOTDIR, name + ".jpg")], capture_output=True, timeout=60)
+
+
+VSET = "(function(){var v=document.querySelector('video');if(!v||!(v.duration>300))return 0;var x=%s;v.currentTime=x;var p=v.play();if(p&&p.catch)p.catch(function(){});return 1})()"
+# clean start: no leftover fullscreen / cursor / pending fullscreen from a previous run
+js("(function(){var t=window.__tvgimy;if(!t)return 0;localStorage.setItem('tvgimy.fsNext','0');if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
 print("start", js(ST))
 js(f"location.href='{PLAY}'")
 time.sleep(15)
@@ -91,6 +104,7 @@ chdown(); time.sleep(2.5)
 s = js(ST)
 check("chdown_fullscreen", s.get("fs") and not s.get("native"), s)
 g = vgeo()
+shot("01_fullscreen_osd")
 check("video_fills_screen", g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, g)
 check("osd_on_enter_fs", s.get("osd") and (s.get("vs") or {}).get("d", 0) > 0, s)
 
@@ -190,6 +204,50 @@ if s.get("fs") and isinstance(nxt, str):
     check("next_episode_fs_fills", s.get("url", "").split("#")[0] == nxt.split("#")[0] and s.get("fs") and g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, {"next": nxt, "s": s, "g": g})
 else:
     print("SKIP next_episode (no link)", nxt, flush=True)
+
+# ---- 0.2.9: watch history / resume / continue watching / end-of-episode countdown
+s = js(ST)
+if not s.get("fs"):
+    chdown(); time.sleep(3)
+for _ in range(8):
+    if jsall(VSET % "300"): break
+    key("KEY_PLAY"); time.sleep(2)
+time.sleep(7)
+hu = js("location.href.split('#')[0]")
+js("(window.__tvgimy.histSave(true),1)")
+h = js("window.__tvgimy.hist()[0]")
+check("history_saved", isinstance(h, dict) and h.get("u") == hu and h.get("p", 0) >= 295, h)
+js("location.reload()"); time.sleep(22)
+s = js(ST)
+t2 = (s.get("vs") or {}).get("t", 0)
+check("reload_resumes_and_keeps_fs", t2 >= 290 and s.get("fs"), {"t": t2, "fs": s.get("fs"), "log": s.get("log")})
+shot("03_resumed")
+key("KEY_RED"); time.sleep(2)
+chips = js("[].slice.call(document.querySelectorAll('#tvgimy-chrome .tg-chip')).map(function(e){return e.textContent})")
+check("bar_continue_watching_chip", isinstance(chips, list) and any(c.startswith("▶ ") for c in chips), chips)
+shot("04_bar_continue")
+key("KEY_RETURN"); time.sleep(1.5)
+nx = js("window.__tvgimy.epLink(1)")
+if isinstance(nx, str):
+    jsall(VSET % "v.duration-6"); time.sleep(4)
+    cd = js("window.__tvgimy.nextCd()")
+    shot("05_next_countdown")
+    check("end_shows_next_countdown", cd is True, js(ST))
+    u0 = js("location.href")
+    key("KEY_RETURN"); time.sleep(0.8)
+    check("return_cancels_countdown", js("window.__tvgimy.nextCd()") is False and js("location.href") == u0 and js("window.__tvgimy.state.fs"), js(ST))
+    jsall(VSET % "v.duration/2"); time.sleep(3)
+    nx = js("window.__tvgimy.epLink(1)"); u0 = js("location.href")
+    jsall(VSET % "v.duration-6"); time.sleep(4)
+    cd = js("window.__tvgimy.nextCd()")
+    key("KEY_ENTER"); time.sleep(25)
+    s = js(ST); g = vgeo()
+    check("countdown_ok_plays_next_fs", cd is True and s.get("url", "").split("#")[0] == nx.split("#")[0] and s.get("fs") and g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, {"cd": cd, "s": s, "g": g})
+    shot("06_next_episode_fs")
+    hs = js("window.__tvgimy.hist()")
+    check("finished_marked_done_next_link", isinstance(hs, list) and any(x.get("u") == u0.split("#")[0] and x.get("done") and x.get("nx") for x in hs), hs[:2] if isinstance(hs, list) else hs)
+else:
+    print("SKIP countdown (no next link)", nx, flush=True)
 js("(function(){var t=window.__tvgimy;if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
 
 fails = [k for k, v in res.items() if not v]

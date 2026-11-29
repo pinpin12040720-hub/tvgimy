@@ -779,7 +779,7 @@
     vs = s;
     histSave(s.p || s.e);
     // players often loop or never fire 'ended' (HLS): treat the last seconds as the end
-    if (s.e || (s.d > 120 && !s.p && s.t >= s.d - 4)) startNextCd();
+    if (s.d > 120 && (s.e || (!s.p && s.t >= s.d - 4))) startNextCd(); // short = pre-roll ad
     else if (cdDismissed && s.d && s.t < s.d - 30) cdDismissed = false; // rewound / looped: the next end counts again
     if (osd.on) paintOsd();
     if (s.p && osd.on) armOsd(); // paused: keep it up

@@ -9,7 +9,8 @@
 (function () {
   'use strict';
   if (window.__tvgimy) return;
-  var VERSION = '0.2.3';
+  if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
+  var VERSION = '0.2.4';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -528,7 +529,17 @@
   }
   function cursorPaint() { ui.cursor.style.transform = 'translate3d(' + Math.round(cur.x) + 'px,' + Math.round(cur.y) + 'px,0)'; }
   function cursorDir(d, on) {
-    if (on) { if (!cur.dirs[d]) { cur.dirs[d] = Date.now(); } cur.lastKey = Date.now(); }
+    if (on) {
+      if (!cur.dirs[d]) {
+        cur.dirs[d] = Date.now();
+        // a quick tap (keyup before the next frame) must still move: nudge 14 px right away
+        var n = 14;
+        if (d === 'L') cur.x -= n; else if (d === 'R') cur.x += n; else if (d === 'U') cur.y -= n; else cur.y += n;
+        cur.x = Math.max(0, Math.min(window.innerWidth - 4, cur.x)); cur.y = Math.max(0, Math.min(window.innerHeight - 4, cur.y));
+        cursorPaint();
+      }
+      cur.lastKey = Date.now();
+    }
     else delete cur.dirs[d];
     if (!cur.raf && Object.keys(cur.dirs).length) { cur.lastT = 0; cur.raf = requestAnimationFrame(cursorTick); }
   }

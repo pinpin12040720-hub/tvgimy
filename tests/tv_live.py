@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+"""Live test on the real TV: real remote keys through Home Assistant (remote.send_command),
+state read through the TV's CDP debug port (node /root/tvdbg/cdp.js on the HA box).
+  python tv_live.py <cdp_port> [play_url]
+Needs: ssh -L 18123:192.168.50.248:80 win7 (for tools/ha.py)."""
+import json, os, subprocess, sys, time
+
+sys.stdout.reconfigure(encoding="utf-8")
+PORT = sys.argv[1]
+PLAY = sys.argv[2] if len(sys.argv) > 2 else "https://gimytv.biz/video/106739-11.html"
+HA = os.path.join(os.path.dirname(__file__), "..", "..", "tools", "ha.py")
+REMOTE = "remote.samsung_q70_series_65_qa65q70tawxzw"
+env = dict(os.environ, MSYS_NO_PATHCONV="1")
+res = {}
+
+
+def key(k, **kw):
+    body = {"entity_id": REMOTE, "command": k}
+    body.update(kw)
+    subprocess.run([sys.executable, HA, "post", "/api/services/remote/send_command", json.dumps(body)], env=env, capture_output=True, timeout=60)
+
+
+def js(expr):
+    q = expr.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node cdp.js {PORT} "{q}"'],
+                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
+    try:
+        return json.loads(r.stdout)
+    except Exception:
+        return {"raw": (r.stdout + r.stderr)[-300:]}
+
+
+def check(name, ok, detail=""):
+    res[name] = bool(ok)
+    print(("PASS " if ok else "FAIL ") + name + "  " + json.dumps(detail, ensure_ascii=False)[:300], flush=True)
+
+
+ST = ("(function(){var t=window.__tvgimy;if(!t)return {mod:false,url:location.href};var c=document.getElementById('tvgimy-cursor');"
+      "var vids=[].slice.call(document.querySelectorAll('iframe')).length;"
+      "return {mod:true,v:t.version,url:location.href,mode:t.state.mode,fs:t.state.fs,bar:!!t.state.bar,"
+      "native:!!(document.fullscreenElement||document.webkitFullscreenElement),cur:c&&getComputedStyle(c).display,cx:t.cursor.x,cy:t.cursor.y,"
+      "ui:!!document.getElementById('tvgimy-ui'),log:(JSON.parse(localStorage.getItem('tvgimy.log')||'[]')).slice(-4).map(function(e){return e.type+' '+e.detail})}})()")
+
+print("start", js(ST))
+js(f"location.href='{PLAY}'")
+time.sleep(15)
+s = js(ST)
+check("play_page_loaded", s.get("mod") and "/video/" in s.get("url", ""), s)
+check("no_auto_fullscreen", s.get("mod") and not s.get("fs") and not s.get("native"), s)
+
+key("KEY_CHDOWN"); time.sleep(2.5)
+s = js(ST)
+check("chdown_fullscreen", s.get("fs") and not s.get("native"), s)
+
+key("KEY_CHUP"); time.sleep(2.5)
+s = js(ST)
+check("chup_cursor_in_fs", s.get("fs") and s.get("mode") == "cursor" and s.get("cur") == "block" and not s.get("native"), s)
+
+y0 = s.get("cy", 0)
+key("KEY_UP", num_repeats=6, delay_secs=0.05); time.sleep(2)
+s = js(ST)
+check("cursor_moves_in_fs", s.get("cy", 0) < y0 - 20, {"y0": y0, "y1": s.get("cy")})
+
+key("KEY_RETURN"); time.sleep(2.5)
+s = js(ST)
+check("return_leaves_cursor_keeps_fs", s.get("mode") == "focus" and s.get("fs"), s)
+
+key("KEY_UP"); time.sleep(2.5)
+s = js(ST)
+check("fs_up_shows_cursor", s.get("mode") == "cursor" and s.get("fs"), s)
+key("KEY_RETURN"); time.sleep(2)
+
+key("KEY_RETURN"); time.sleep(2.5)
+s = js(ST)
+check("return_exits_fs", not s.get("fs") and not s.get("native"), s)
+
+# player's own fullscreen request (what aliplayer does on the TV) → pseudo fullscreen, UI stays visible
+js("(function(){var f=document.querySelector('iframe');try{var d=f.contentDocument;var v=d.querySelector('video');(v.parentElement||v).requestFullscreen();return 'req'}catch(e){return e.message}})()")
+time.sleep(2.5)
+s = js(ST)
+check("player_native_fs_becomes_pseudo", s.get("fs") and not s.get("native"), s)
+key("KEY_CHUP"); time.sleep(2.5)
+s = js(ST)
+check("chup_cursor_after_player_fs", s.get("mode") == "cursor" and s.get("cur") == "block" and not s.get("native"), s)
+key("KEY_RETURN"); time.sleep(1.5); key("KEY_RETURN"); time.sleep(2)
+
+# long press OK → Chrome-like bar (if the TV integration supports holding)
+key("KEY_ENTER", hold_secs=1.3); time.sleep(2.5)
+s = js(ST)
+print("INFO long_press_bar", s.get("bar"), flush=True)
+if s.get("bar"):
+    key("KEY_RETURN"); time.sleep(1.5)
+
+fails = [k for k, v in res.items() if not v]
+print("RESULT", "ALL PASS" if not fails else "FAIL: " + ", ".join(fails))

@@ -726,7 +726,7 @@
   }
   function armOsd() {
     clearTimeout(osd.timer);
-    osd.timer = setTimeout(function () { if (!vs.p) hideOsd(); else armOsd(); }, 4500);
+    osd.timer = setTimeout(function () { if (!vs.p) hideOsd(); else armOsd(); }, osd.row === 'btn' ? 8000 : 5000);
   }
   function hideOsd() {
     osd.on = false; state.osd = false; clearTimeout(osd.timer);

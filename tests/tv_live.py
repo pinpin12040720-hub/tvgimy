@@ -35,6 +35,25 @@ def js(expr):
         return {"raw": (r.stdout + r.stderr)[-300:]}
 
 
+def vgeo():
+    """largest on-screen video across all frames: visible fraction of the 1920x1080 screen"""
+    e = ("(function(){var v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];"
+         "if(!v)return null;var r=v.getBoundingClientRect(),W=innerWidth,H=innerHeight;var w=Math.max(0,Math.min(r.right,W)-Math.max(r.left,0)),h=Math.max(0,Math.min(r.bottom,H)-Math.max(r.top,0));"
+         "return {l:r.left,t:r.top,w:w,h:h,W:W,H:H}})()")
+    q = e.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node ctxs.js {PORT} "{q}"'],
+                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
+    best = None
+    for line in r.stdout.splitlines():
+        try:
+            g = json.loads(line[line.index("{"):])
+        except Exception:
+            continue
+        if g and (not best or g["w"] * g["h"] > best["w"] * best["h"]):
+            best = g
+    return best
+
+
 def check(name, ok, detail=""):
     res[name] = bool(ok)
     print(("PASS " if ok else "FAIL ") + name + "  " + json.dumps(detail, ensure_ascii=False)[:300], flush=True)
@@ -44,7 +63,7 @@ ST = ("(function(){var t=window.__tvgimy;if(!t)return {mod:false,url:location.hr
       "var vids=[].slice.call(document.querySelectorAll('iframe')).length;"
       "return {mod:true,v:t.version,url:location.href,mode:t.state.mode,fs:t.state.fs,bar:!!t.state.bar,"
       "native:!!(document.fullscreenElement||document.webkitFullscreenElement),cur:c&&getComputedStyle(c).display,cx:t.cursor.x,cy:t.cursor.y,"
-      "ui:!!document.getElementById('tvgimy-ui'),log:(JSON.parse(localStorage.getItem('tvgimy.log')||'[]')).slice(-4).map(function(e){return e.type+' '+e.detail})}})()")
+      "ui:!!document.getElementById('tvgimy-ui'),osd:t.osd&&t.osd.on,row:t.osd&&t.osd.row,idx:t.osd&&t.osd.idx,vs:t.vs&&t.vs(),log:(JSON.parse(localStorage.getItem('tvgimy.log')||'[]')).slice(-4).map(function(e){return e.type+' '+e.detail})}})()")
 
 print("start", js(ST))
 js(f"location.href='{PLAY}'")
@@ -56,6 +75,9 @@ check("no_auto_fullscreen", s.get("mod") and not s.get("fs") and not s.get("nati
 chdown(); time.sleep(2.5)
 s = js(ST)
 check("chdown_fullscreen", s.get("fs") and not s.get("native"), s)
+g = vgeo()
+check("video_fills_screen", g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, g)
+check("osd_on_enter_fs", s.get("osd") and (s.get("vs") or {}).get("d", 0) > 0, s)
 
 key("KEY_CHUP"); time.sleep(2.5)
 s = js(ST)
@@ -66,18 +88,33 @@ key("KEY_UP", num_repeats=6, delay_secs=0.05); time.sleep(2)
 s = js(ST)
 check("cursor_moves_in_fs", s.get("cy", 0) < y0 - 20, {"y0": y0, "y1": s.get("cy")})
 
-key("KEY_RETURN"); time.sleep(2.5)
+key("KEY_RETURN"); time.sleep(1.2)
 s = js(ST)
-check("return_leaves_cursor_keeps_fs", s.get("mode") == "focus" and s.get("fs"), s)
+check("return_leaves_cursor_keeps_fs", s.get("mode") == "focus" and s.get("fs") and s.get("osd"), s)
+if s.get("osd"):
+    key("KEY_RETURN"); time.sleep(1.2)
+s = js(ST)
+check("return_hides_osd", s.get("fs") and not s.get("osd"), s)
 
-key("KEY_UP"); time.sleep(2.5)
+if s.get("fs"):
+    t0 = (s.get("vs") or {}).get("t", 0)
+    key("KEY_RIGHT"); time.sleep(1.5)
+    s = js(ST)
+    check("right_seeks_shows_bar", s.get("osd") and s.get("row") == "bar" and (s.get("vs") or {}).get("t", 0) > t0 + 8, {"t0": t0, "s": s})
+    key("KEY_DOWN"); time.sleep(1.2)
+    s = js(ST)
+    check("down_button_row", s.get("osd") and s.get("row") == "btn" and s.get("idx") == 1, s)
+    key("KEY_ENTER"); time.sleep(2)
+    s = js(ST)
+    check("ok_button_pauses", (s.get("vs") or {}).get("p") is True and s.get("osd"), s)
+    key("KEY_ENTER"); time.sleep(2)
+    s = js(ST)
+    check("ok_button_resumes", (s.get("vs") or {}).get("p") is False, s)
+    if s.get("osd"):
+        key("KEY_RETURN"); time.sleep(1.2)
+    key("KEY_RETURN"); time.sleep(2)
 s = js(ST)
-check("fs_up_shows_cursor", s.get("mode") == "cursor" and s.get("fs"), s)
-key("KEY_RETURN"); time.sleep(2)
-
-key("KEY_RETURN"); time.sleep(2.5)
-s = js(ST)
-check("return_exits_fs", not s.get("fs") and not s.get("native"), s)
+check("return_exits_fs", not s.get("fs") and not s.get("native") and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
 
 # player's own fullscreen request (what aliplayer does on the TV) → pseudo fullscreen, UI stays visible
 r = js("(function(){var f=[].filter.call(document.querySelectorAll('iframe'),function(f){try{return f.contentDocument.querySelector('video')}catch(e){return false}})[0];if(!f)return 'cross-origin';var v=f.contentDocument.querySelector('video');(v.parentElement||v).requestFullscreen();return 'called'})()")
@@ -91,7 +128,10 @@ else:
 key("KEY_CHUP"); time.sleep(2.5)
 s = js(ST)
 check("chup_cursor_after_player_fs", s.get("mode") == "cursor" and s.get("cur") == "block" and not s.get("native"), s)
-key("KEY_RETURN"); time.sleep(1.5); key("KEY_RETURN"); time.sleep(2)
+key("KEY_RETURN"); time.sleep(1.5)
+s = js(ST)
+if s.get("fs"):
+    js("window.__tvgimy.setFs(false)")
 
 # long press OK → Chrome-like bar (if the TV integration supports holding)
 key("KEY_ENTER", hold_secs=1.3); time.sleep(2.5)

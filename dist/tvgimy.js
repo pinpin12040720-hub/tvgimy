@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.2.8';
+  var VERSION = '0.2.9';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -266,6 +266,7 @@
       if (cmd === 'toggle') { if (vid.paused) playWhenReady(vid); else vid.pause(); }
       else if (cmd === 'play') playWhenReady(vid);
       else if (cmd === 'pause') vid.pause();
+      else if (cmd === 'seekTo') { vid.currentTime = Math.max(0, Math.min((vid.duration || 1e9) - 5, v)); }
       else if (cmd === 'seek') { vid.currentTime = Math.max(0, Math.min((vid.duration || 1e9) - 1, vid.currentTime + v)); }
       else if (cmd === 'fill') { fillFrame(vid, v); }
       else if (cmd === 'rate') { vid.playbackRate = v; vid.defaultPlaybackRate = v; }
@@ -290,7 +291,7 @@
       var now = Date.now();
       if (ev.type === 'timeupdate' && now - last < 450) return;
       last = now;
-      var s = { t: v.currentTime || 0, d: isFinite(v.duration) ? v.duration : 0, p: !!v.paused, r: v.playbackRate || 1, at: now };
+      var s = { t: v.currentTime || 0, d: isFinite(v.duration) ? v.duration : 0, p: !!v.paused, r: v.playbackRate || 1, at: now, e: !!v.ended };
       if (IS_TOP) onVstat(s); else { try { window.top.postMessage({ __tvgimy: 'vstat', s: s }, '*'); } catch (e) {} }
     }
     ['timeupdate', 'play', 'playing', 'pause', 'ratechange', 'seeked', 'loadedmetadata', 'durationchange', 'ended'].forEach(function (n) { window.addEventListener(n, rep, true); });
@@ -711,6 +712,7 @@
     { id: 'prev', label: function () { return '|◀ 上一集'; }, run: function () { goEp(-1); } },
     { id: 'next', label: function () { return '下一集 ▶|'; }, run: function () { goEp(1); } },
     { id: 'cur', label: function () { return state.mode === 'cursor' ? '關閉游標' : '游標'; }, run: function () { var m = state.mode === 'cursor' ? 'focus' : 'cursor'; hideOsd(); setMode(m); } },
+    { id: 'fav', label: function () { return favIndex(location.href) >= 0 ? '★ 已收藏' : '☆ 收藏'; }, run: function () { toggleFav(); } },
     { id: 'exit', label: function () { return '離開全螢幕'; }, run: function () { setFs(false); } }
   ];
   function fmtT(x) {
@@ -718,8 +720,67 @@
     var h = Math.floor(x / 3600), m = Math.floor(x % 3600 / 60), sec = x % 60;
     return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
   }
+  // ---- watch history: remember where each play page was left, resume there next time
+  var HIST_MAX = 20, histSaved = 0, resumed = false;
+  function pageUrl() { return location.href.split('#')[0]; }
+  function pageTitle() { return (document.title || '').replace(/\s*[|｜-]\s*Gimy.*$/i, '').replace(/\s*線上看.*$/, '').trim(); }
+  // one row per show (Netflix-style): /video/106954-2.html and /play/926119-1-2.html → the show id
+  function seriesKey(u) { var m = String(u).match(/^https?:\/\/([^\/]+)\/(?:video|play|vod)\/(\d+)/); return m ? m[1] + ':' + m[2] : u; }
+  function histShows() { var seen = {}; return store.get('hist', []).filter(function (h) { var k = seriesKey(h.u); if (seen[k]) return false; seen[k] = 1; return true; }); }
+  function histGo(h) { nav(h.done && h.nx ? h.nx : h.u); }
+  function histGet(u) { var a = store.get('hist', []); for (var i = 0; i < a.length; i++) if (a[i].u === u) return a[i]; return null; }
+  function histSave(force) {
+    if (!vs.d || vs.d < 120) return; // ads, previews
+    var now = Date.now();
+    if (!force && now - histSaved < 5000) return;
+    var t = curT(); if (t < 5) return; // never overwrite progress with a fresh 0:00 load
+    histSaved = now;
+    var u = pageUrl(), old = histGet(u);
+    if (old && old.done && t < 90 && now - old.at < 180000) return; // the player looped back after the end
+    var a = store.get('hist', []).filter(function (x) { return x.u !== u; });
+    var done = t > vs.d - 90;
+    a.unshift({ u: u, t: pageTitle(), p: Math.floor(t), d: Math.floor(vs.d), at: now, done: done, nx: done ? epLink(1) : null });
+    store.set('hist', a.slice(0, HIST_MAX));
+  }
+  function maybeResume(s) {
+    if (resumed || !s.d || s.d < 120) return;
+    resumed = true;
+    var h = histGet(pageUrl());
+    if (!h || h.done || h.p < 30 || h.p > s.d - 90 || s.t > h.p - 10) return;
+    video('seekTo', h.p);
+    vs.t = h.p; vs.at = Date.now();
+    toast('接續上次進度 ' + fmtT(h.p) + '（◀ 可快退）');
+    log('resume', h.p + '/' + s.d);
+  }
+  function histLabel(h) {
+    var s2 = h.t || h.u.replace(/^https?:\/\//, ''); if (s2.length > 30) s2 = s2.slice(0, 30) + '…';
+    return s2 + '　' + (h.done ? (h.nx ? '看完 → 下一集' : '看完') : fmtT(h.p) + ' / ' + fmtT(h.d) + '（' + Math.round(h.p / h.d * 100) + '%）');
+  }
+  // end of an episode: Netflix-style countdown to the next one (OK = now, 返回 = cancel)
+  var nextCd = null, cdDismissed = false;
+  function startNextCd() {
+    if (nextCd || cdDismissed || !epLink(1)) return;
+    var n = 8, box = document.createElement('div');
+    box.id = 'tvgimy-next';
+    box.style.cssText = 'position:fixed;right:60px;bottom:120px;z-index:2147483647;background:rgba(20,20,20,.92);color:#fff;font:28px/1.5 sans-serif;padding:22px 30px;border-radius:10px;border:2px solid #e50914;box-shadow:0 6px 30px rgba(0,0,0,.6)';
+    document.body.appendChild(box);
+    nextCd = { box: box };
+    (function tick() {
+      if (!nextCd) return;
+      if (n <= 0) { stopNextCd(); goEp(1); return; }
+      box.innerHTML = '<b>下一集</b> ' + n + ' 秒後開始<br><span style="font-size:22px;color:#bbb">OK 立即播放　返回 取消</span>';
+      n--; nextCd.t = setTimeout(tick, 1000);
+    })();
+    log('nextcd', '');
+  }
+  function stopNextCd() { if (!nextCd) return; clearTimeout(nextCd.t); try { nextCd.box.parentNode.removeChild(nextCd.box); } catch (e) {} nextCd = null; }
   function onVstat(s) {
+    maybeResume(s);
     vs = s;
+    histSave(s.p || s.e);
+    // players often loop or never fire 'ended' (HLS): treat the last seconds as the end
+    if (s.e || (s.d > 120 && !s.p && s.t >= s.d - 4)) startNextCd();
+    else if (cdDismissed && s.d && s.t < s.d - 30) cdDismissed = false; // rewound / looped: the next end counts again
     if (osd.on) paintOsd();
     if (s.p && osd.on) armOsd(); // paused: keep it up
   }
@@ -769,7 +830,8 @@
     vs.t = curT(); vs.at = Date.now(); vs.p = !vs.p; // optimistic, corrected by the next report
     showOsd();
   }
-  function seekBy(sec, repeat) {
+  function seekBy(a, b) { stopNextCd(); return seekBy__(a, b); }
+  function seekBy__(sec, repeat) {
     var now = Date.now();
     osd.seekN = (repeat || now - osd.seekAt < 700) ? osd.seekN + 1 : 0; osd.seekAt = now;
     var step = osd.seekN > 12 ? 60 : osd.seekN > 4 ? 30 : 10;
@@ -869,6 +931,14 @@
       if (!menuItems.length) menuItems.push({ label: '（還沒有，選單裡按「加入我的最愛」）', act: function () { openMenu('main'); } });
       paintItems(); return;
     }
+    if (menuView === 'hist') {
+      var hs = store.get('hist', []);
+      ui.menu.appendChild(el('h2', {}, '繼續觀看（OK 開啟　◀ 刪除　返回 上一層）'));
+      hs = histShows();
+      menuItems = hs.map(function (h) { return { label: '▶ ' + histLabel(h), act: function () { closeMenu(); histGo(h); }, del: function () { var k = seriesKey(h.u); store.set('hist', store.get('hist', []).filter(function (x) { return seriesKey(x.u) !== k; })); toast('已從觀看紀錄移除'); } }; });
+      if (!menuItems.length) menuItems.push({ label: '（還沒有觀看紀錄）', act: function () { openMenu('main'); } });
+      paintItems(); return;
+    }
     if (menuView === 'speed') {
       ui.menu.appendChild(el('h2', {}, '播放倍速'));
       var now = store.get('rate', 1);
@@ -878,6 +948,7 @@
     ui.menu.appendChild(el('h2', {}, 'tvgimy 選單'));
     menuItems = [];
     var isFav = favIndex(location.href) >= 0;
+    menuItems.push({ label: '繼續觀看（' + histShows().length + '）…', act: function () { openMenu('hist'); } });
     menuItems.push({ label: '分頁（' + getTabs().length + '）…', act: function () { openMenu('tabs'); } });
     menuItems.push({ label: '我的最愛（' + store.get('fav', []).length + '）…', act: function () { openMenu('fav'); } });
     menuItems.push({ label: isFav ? '☆ 從我的最愛移除這頁' : '★ 加入我的最愛', act: function () { toggleFav(); renderMenu(); } });
@@ -948,7 +1019,7 @@
     return true;
   }
   // ---- cross-site navigation: localStorage is per site, so carry shared state in the URL hash
-  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter', 'mode', 'fsNext'];
+  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter', 'mode', 'fsNext', 'hist'];
   function nav(u) {
     try {
       var a = document.createElement('a'); a.href = u;
@@ -997,6 +1068,7 @@
     // bookmarks bar
     var r2 = { el: el('div', { 'class': 'tg-row tg-bm' }), cells: [] };
     HOME_SITES.forEach(function (s2) { cell(r2, 'tg-chip', '◆ ' + s2.name, function () { closeBar(); nav(s2.url); }); });
+    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip', '▶ ' + histLabel(h), function () { closeBar(); histGo(h); }); });
     store.get('fav', []).slice(0, 12).forEach(function (f) { cell(r2, 'tg-chip', '★ ' + short(f), function () { closeBar(); nav(f.u); }); });
     r2.el.appendChild(el('div', { 'class': 'tg-hint' }, '返回 關閉　長按 OK 也能叫出'));
     [r0, r1, r2].forEach(function (r) { c.appendChild(r.el); bar.rows.push(r); });
@@ -1072,6 +1144,11 @@
       return state.mode === 'cursor' && k >= 37 && k <= 40;
     }
     // keydown
+    if (nextCd && (k === KEY.ENTER || k === KEY.RETURN || k === KEY.ESC)) {
+      stopNextCd();
+      if (k === KEY.ENTER) goEp(1); else { cdDismissed = true; toast('已取消自動下一集'); }
+      return true;
+    }
     // OK still held from the long press that opened the bar/menu: swallow repeats
     if ((state.bar || state.menu) && k === KEY.ENTER && (repeat || enterDown)) return true;
     if (state.bar) return barKey(k);
@@ -1149,7 +1226,7 @@
     });
     window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') { reapplyRate(); autoFs(); } }, true);
     window.addEventListener('load', function () { try { syncTab(); } catch (e) {} });
-    window.addEventListener('beforeunload', function () { if (state.fs) store.set('fsNext', Date.now()); });
+    window.addEventListener('beforeunload', function () { if (state.fs) store.set('fsNext', Date.now()); histSave(true); });
     function ready() {
       buildUI();
       // keep focus in top document so remote keys reach us
@@ -1204,7 +1281,7 @@
   }
 
   // ---------------------------------------------------------------- boot
-  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink };
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink, nextCd: function () { return !!nextCd; }, hist: function () { return store.get('hist', []); }, histSave: histSave };
   if (IS_TOP) {
     try {
       var hm = location.hash.match(/^#tvgimy=(.*)$/);

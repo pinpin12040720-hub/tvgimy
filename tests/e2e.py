@@ -359,6 +359,72 @@ with sync_playwright() as p:
                     except Exception as e: print("DIAG err", fr.url[:60], e)
             try: page.evaluate("()=>window.__tvgimy.setFs(false)")
             except Exception: pass
+        # watch history: leave a page at 5:00, come back → resumes there; shows in 繼續觀看
+        def vframe():
+            for fr in page.frames:
+                try:
+                    if fr.evaluate("()=>{const v=document.querySelector('video');return !!v&&v.clientWidth>200&&v.duration>300}"): return fr
+                except Exception: pass
+            return None
+        tvkey(page, 415); vf = None
+        for _ in range(30):
+            vf = vframe()
+            if vf: break
+            time.sleep(1)
+        if vf:
+            vf.evaluate("()=>{const v=document.querySelector('video');v.currentTime=300;v.play()}"); time.sleep(3)
+            hu = page.url.split("#")[0]
+            page.reload(wait_until="domcontentloaded"); time.sleep(3)
+            tvkey(page, 415); t2 = 0
+            for _ in range(25):
+                time.sleep(1)
+                vf = vframe()
+                try: t2 = vf.evaluate("()=>document.querySelector('video').currentTime") if vf else 0
+                except Exception: t2 = 0
+                if t2 > 280: break
+            hist = page.evaluate("()=>window.__tvgimy.hist()")
+            check("resume_from_history", t2 > 280, {"t": t2, "hist": hist[:2]})
+            check("history_recorded", any(h["u"] == hu and h["p"] >= 290 for h in hist), hist[:2])
+            open_menu(page)
+            labels = page.evaluate("()=>window.__tvgimy.menuLabels()")
+            ok = menu_pick(page, "繼續觀看"); time.sleep(0.3)
+            lab2 = page.evaluate("()=>window.__tvgimy.menuLabels()")
+            check("continue_watching_menu", ok and any(x.startswith("▶ ") and ("5:0" in x or "4:5" in x) for x in lab2), lab2[:3])
+            page.keyboard.press("Escape"); time.sleep(0.2); page.keyboard.press("Escape"); time.sleep(0.3)
+            # end of episode: countdown → 返回 cancels; second time it rolls on to the next episode
+            nx = page.evaluate("()=>window.__tvgimy.epLink(1)")
+            if nx:
+                END = "()=>{const v=document.querySelector('video');v.currentTime=v.duration-2;v.play()}"
+                vf = vframe(); vf.evaluate(END)
+                cd = False
+                for _ in range(12):
+                    time.sleep(0.5)
+                    if page.evaluate("()=>window.__tvgimy.nextCd()"): cd = True; break
+                page.screenshot(path=f"{out}/6_next_countdown.png")
+                check("end_shows_next_countdown", cd)
+                u0 = page.url
+                page.keyboard.press("Escape"); time.sleep(3)
+                check("return_cancels_countdown", not page.evaluate("()=>window.__tvgimy.nextCd()") and page.url == u0, page.url)
+                # fresh page, end again; OK = play the next one now
+                page.reload(wait_until="domcontentloaded"); time.sleep(3); tvkey(page, 415)
+                cd = False
+                for _ in range(20):
+                    time.sleep(1.5)
+                    try: vf = vframe(); vf and vf.evaluate(END)
+                    except Exception: pass
+                    if page.evaluate("()=>!!window.__tvgimy&&window.__tvgimy.nextCd()"): cd = True; break
+                short_enter(page)
+                went = wait_nav(page, lambda u: u.split("#")[0] == nx.split("#")[0], 20)
+                check("countdown_plays_next", cd and went, {"cd": cd, "url": page.url})
+                if not went:
+                    print("DIAG cd", page.evaluate("()=>({cd:window.__tvgimy.nextCd(),vs:window.__tvgimy.vs(),log:JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-8)})"), vstate(page), flush=True)
+                time.sleep(4)
+                hs = page.evaluate("()=>window.__tvgimy.hist()")
+                check("finished_episode_marked_done", any(h["u"] == u0.split("#")[0] and h["done"] and h.get("nx") for h in hs), hs[:2])
+                try: page.evaluate("()=>window.__tvgimy.setFs(false)")
+                except Exception: pass
+        else:
+            check("resume_from_history", False, "no video")
         # favorites: add this play page, then it shows in the list
         play_url = page.url
         opened = bar_open(page)

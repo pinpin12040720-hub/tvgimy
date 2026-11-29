@@ -56,3 +56,11 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
 - **電視上請用模組名稱 `gh/pinpin12040720-hub/tvgimy@main`**（新名稱會讓 TizenBrew 兩層快取都重抓），舊的 `tvgimy` 刪掉。
 - 長按 OK 改用按鍵事件本身的時間判斷，主執行緒忙時也不會誤判成短按；網頁失去焦點時自動搶回。
 - 測試 `--loader`（用本地版本模擬 raw 回應）／`--loader --remote`（真的從 GitHub 抓）。
+
+## 0.2.3–0.2.6（2026-11-29 電視實機調整）
+- **全螢幕叫不出游標的根因**：電視上的播放器自己呼叫原生 Fullscreen API，原生全螢幕只畫播放器那一層，游標/瀏覽器列全被蓋掉。現在攔截 requestFullscreen/webkitEnterFullscreen，一律轉成模組的 CSS 全螢幕（0.2.3）。
+- 輕點方向鍵游標先動 14px（以前按放太快完全不動）；模組不再跑進 TizenBrew 自己的 file:// 選單（0.2.4）。
+- 播放器指令直接發給所有子孫 frame（window.frames 可跨網域），不靠一層層轉送（0.2.5）。
+- gimyai 播放器 iframe 的初始 about:blank window 會被沿用，舊載入器的 window 旗標讓真正頁面被跳過 → 模組主動把快取程式注入沒載到的同網域子 frame；載入器旗標改為每份 document（0.2.6；新載入器要等 TizenBrew 服務重啟才生效，模組端的補救立即有效）。載入器加每分鐘換的網址參數（電視不理快取控制）。
+- **實機測試** `tests/tv_live.py <CDP埠> [播放頁]`：HA `remote.send_command` 送真遙控鍵＋電視 CDP 讀狀態。gimytv / gimyai 全過。HA 的 Samsung 整合送不到 KEY_CHDOWN（真遙控器可以，keyCode 428），腳本改用 CDP 觸發；HA 也不能長按，長按 OK 用 CDP Input.dispatchKeyEvent 實測通過。
+- 電視 CDP：TizenBrew 以偵錯模式啟動 app，偵錯埠（每次啟動不同，30000–65535）在區網開放，從 HA 跑 `nmap` 找 `/json`。

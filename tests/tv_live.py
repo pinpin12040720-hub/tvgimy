@@ -105,13 +105,25 @@ check("cursor_moves_in_fs", s.get("cy", 0) < y0 - 20, {"y0": y0, "y1": s.get("cy
 
 key("KEY_RETURN"); time.sleep(1.2)
 s = js(ST)
-check("return_leaves_cursor_keeps_fs", s.get("mode") == "focus" and s.get("fs") and s.get("osd"), s)
+check("return_shows_osd_keeps_cursor", s.get("mode") == "cursor" and s.get("fs") and s.get("osd") and s.get("cur") == "none", s)
+key("KEY_RETURN"); time.sleep(1.2)
+s = js(ST)
+check("return_hides_osd_cursor_back", s.get("mode") == "cursor" and s.get("fs") and not s.get("osd") and s.get("cur") == "block", s)
+for _ in range(4):
+    key("KEY_RETURN"); time.sleep(0.6)
+time.sleep(1)
+s = js(ST)
+check("many_returns_stay_fs", s.get("fs") and s.get("mode") == "cursor" and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
 if s.get("osd"):
     key("KEY_RETURN"); time.sleep(1.2)
+key("KEY_CHUP"); time.sleep(1.5)  # cursor off
 s = js(ST)
-check("return_hides_osd", s.get("fs") and not s.get("osd"), s)
+check("chup_turns_cursor_off", s.get("mode") == "focus" and s.get("fs"), s)
 
 if s.get("fs"):
+    if s.get("osd"):
+        key("KEY_RETURN"); time.sleep(1.2)
+    s = js(ST)
     t0 = (s.get("vs") or {}).get("t", 0)
     key("KEY_RIGHT"); time.sleep(1.5)
     s = js(ST)
@@ -128,11 +140,26 @@ if s.get("fs"):
     key("KEY_ENTER"); time.sleep(2)
     s = js(ST)
     check("ok_button_toggles_back", (s.get("vs") or {}).get("p") is p0, {"p0": p0, "s": s})
-    if s.get("osd"):
-        key("KEY_RETURN"); time.sleep(1.2)
-    key("KEY_RETURN"); time.sleep(2)
+    # 倍速 picker: down to 0.5x, then back to 1x
+    key("KEY_RIGHT"); key("KEY_RIGHT"); key("KEY_ENTER"); time.sleep(1.5)
+    s = js(ST)
+    check("rate_picker_opens", s.get("osd") and s.get("row") == "rate", s)
+    for _ in range(6):
+        key("KEY_LEFT")
+    key("KEY_ENTER"); time.sleep(2.5)
+    s = js(ST)
+    check("rate_slow_down_0_5", (s.get("vs") or {}).get("r") == 0.5 and s.get("row") == "btn", s)
+    key("KEY_ENTER"); time.sleep(1.2)
+    key("KEY_RIGHT"); key("KEY_RIGHT"); key("KEY_ENTER"); time.sleep(2.5)
+    s = js(ST)
+    check("rate_back_to_1", (s.get("vs") or {}).get("r") == 1, s)
+chdown(); time.sleep(2)  # 頻道▼ leaves fullscreen
 s = js(ST)
-check("return_exits_fs", not s.get("fs") and not s.get("native") and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
+check("chdown_exits_fs", not s.get("fs") and not s.get("native") and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
+u0 = s.get("url")
+key("KEY_RETURN"); time.sleep(2)
+s = js(ST)
+check("single_return_stays_on_play_page", s.get("url") == u0, s)
 
 # player's own fullscreen request (what aliplayer does on the TV) → pseudo fullscreen, UI stays visible
 r = js("(function(){var f=[].filter.call(document.querySelectorAll('iframe'),function(f){try{return f.contentDocument.querySelector('video')}catch(e){return false}})[0];if(!f)return 'cross-origin';var v=f.contentDocument.querySelector('video');(v.parentElement||v).requestFullscreen();return 'called'})()")
@@ -143,20 +170,27 @@ if r == "called":
 else:
     print("SKIP player_native_fs_becomes_pseudo (player frame is cross-origin; covered by e2e)", flush=True)
     chdown(); time.sleep(2)
-key("KEY_CHUP"); time.sleep(2.5)
-s = js(ST)
-check("chup_cursor_after_player_fs", s.get("mode") == "cursor" and s.get("cur") == "block" and not s.get("native"), s)
-key("KEY_RETURN"); time.sleep(1.5)
-s = js(ST)
-if s.get("fs"):
-    js("window.__tvgimy.setFs(false)")
 
-# long press OK → Chrome-like bar (if the TV integration supports holding)
-key("KEY_ENTER", hold_secs=1.3); time.sleep(2.5)
+# 下一集 from the control bar: next page comes back in fullscreen and fills the screen
 s = js(ST)
-print("INFO long_press_bar", s.get("bar"), flush=True)
-if s.get("bar"):
-    key("KEY_RETURN"); time.sleep(1.5)
+nxt = js("window.__tvgimy.epLink(1)")
+if s.get("fs") and isinstance(nxt, str):
+    if not s.get("osd"):
+        key("KEY_DOWN"); time.sleep(1.2)
+    else:
+        key("KEY_DOWN"); time.sleep(1.2)
+    s = js(ST)
+    if s.get("row") != "btn":
+        key("KEY_DOWN"); time.sleep(1.2)
+    for _ in range(4):
+        key("KEY_RIGHT")
+    key("KEY_ENTER"); time.sleep(25)
+    s = js(ST)
+    g = vgeo()
+    check("next_episode_fs_fills", s.get("url", "").split("#")[0] == nxt.split("#")[0] and s.get("fs") and g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, {"next": nxt, "s": s, "g": g})
+else:
+    print("SKIP next_episode (no link)", nxt, flush=True)
+js("(function(){var t=window.__tvgimy;if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
 
 fails = [k for k, v in res.items() if not v]
 print("RESULT", "ALL PASS" if not fails else "FAIL: " + ", ".join(fails))

@@ -291,25 +291,39 @@ with sync_playwright() as p:
         page.keyboard.press("ArrowDown"); time.sleep(0.4)
         st = page.evaluate(O)
         check("osd_button_row", st["on"] and st["row"] == "btn" and st["idx"] == 1 and st["vs"]["p"], st)
-        r0 = st["vs"]["r"]
-        page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); time.sleep(0.2); short_enter(page); time.sleep(1)
+        # 倍速 opens a picker: ◀ down to 0.5x, OK
+        page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); time.sleep(0.2); short_enter(page); time.sleep(0.4)
         st = page.evaluate(O)
-        check("osd_rate_button", st["idx"] == 3 and st["vs"]["r"] != r0, {"r0": r0, "r1": st["vs"]["r"], "btn": st["btns"][3]})
-        page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); time.sleep(0.2); short_enter(page); time.sleep(0.6)
+        check("osd_rate_picker_opens", st["row"] == "rate" and "0.5x" in st["btns"], st)
+        for _ in range(10): page.keyboard.press("ArrowLeft")
+        short_enter(page); time.sleep(1)
+        rate = vid.evaluate("()=>document.querySelector('video').playbackRate")
+        st = page.evaluate(O)
+        check("osd_rate_slow_down", rate == 0.5 and st["row"] == "btn", {"rate": rate, "row": st["row"]})
+        page.evaluate("()=>localStorage.setItem('tvgimy.rate','1')"); vid.evaluate("()=>{const v=document.querySelector('video');v.playbackRate=1}")
+        # 游標 button: cursor stays on; Return only toggles the bar (never leaves fullscreen or cursor mode)
+        for _ in range(3): page.keyboard.press("ArrowRight")
+        time.sleep(0.2); short_enter(page); time.sleep(0.6)
         st = page.evaluate(O)
         check("fs_cursor_button", st["m"] == "cursor" and st["fs"] and st["c"] == "block" and not st["on"], st)
         page.screenshot(path=f"{out}/5b_fs_cursor.png")
         page.keyboard.press("Escape"); time.sleep(0.5)
         st = page.evaluate(O)
-        check("return_leaves_cursor_keeps_fs", st["m"] == "focus" and st["fs"] and st["on"], st)
-        page.keyboard.press("Escape"); time.sleep(0.5)
+        check("return_shows_osd_keeps_cursor", st["m"] == "cursor" and st["fs"] and st["on"] and st["c"] == "none", st)
+        page.keyboard.press("Escape"); time.sleep(0.4)
         st = page.evaluate(O)
-        check("return_hides_osd_keeps_fs", st["fs"] and not st["on"], st)
+        check("return_hides_osd_cursor_back", st["m"] == "cursor" and st["fs"] and not st["on"] and st["c"] == "block", st)
+        for _ in range(5): page.keyboard.press("Escape"); time.sleep(0.3)
+        st = page.evaluate(O)
+        check("many_returns_stay_fullscreen", st["fs"] and st["m"] == "cursor" and ("/video/" in page.url or "/play/" in page.url), {"st": st, "url": page.url})
+        page.keyboard.press("PageUp"); time.sleep(0.3)  # 頻道▲ turns the cursor off
         print("INFO next_episode", page.evaluate("()=>window.__tvgimy.epLink(1)"), flush=True)
-        page.evaluate("()=>localStorage.setItem('tvgimy.rate','1')")
-        page.keyboard.press("Escape"); time.sleep(1)
+        page.keyboard.press("PageDown"); time.sleep(1)  # 頻道▼ leaves fullscreen
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
-        check("return_exits_fullscreen", not fs)
+        check("chdown_exits_fullscreen", not fs)
+        u0 = page.url
+        page.keyboard.press("Escape"); time.sleep(1)
+        check("single_return_stays_on_play_page", page.url == u0, page.url)
         # 下一集 from the fullscreen control bar: next page opens and comes back in fullscreen
         nxt = page.evaluate("()=>window.__tvgimy.epLink(1)")
         if nxt:
@@ -325,6 +339,19 @@ with sync_playwright() as p:
                     if page.evaluate("()=>window.__tvgimy&&window.__tvgimy.state.fs"): refs = True; break
                 except Exception: pass
             check("next_episode_keeps_fs", went and refs, f"went={went} fs={refs} url={page.url}")
+            time.sleep(3)
+            geo2 = None
+            for fr in page.frames:
+                try:
+                    r = fr.evaluate("()=>{const v=document.querySelector('video');if(!v)return null;const r=v.getBoundingClientRect();return {w:Math.min(r.right,innerWidth)-Math.max(r.left,0),h:Math.min(r.bottom,innerHeight)-Math.max(r.top,0)}}")
+                    if r and (not geo2 or r["w"] * r["h"] > geo2["w"] * geo2["h"]): geo2 = r
+                except Exception: pass
+            check("next_episode_fills_screen", geo2 and geo2["w"] * geo2["h"] > 0.9 * 1920 * 1080, geo2)
+            if not res["checks"]["next_episode_fills_screen"]["ok"]:
+                for fr in page.frames:
+                    try:
+                        print("DIAG", fr.url[:70], fr.evaluate("()=>({fs:document.documentElement.className,v:[...document.querySelectorAll('video')].map(v=>{const r=v.getBoundingClientRect();return [r.left,r.top,r.width,r.height,v.hasAttribute('data-tvgimy-fs'),getComputedStyle(v).position]}),f:[...document.querySelectorAll('iframe')].map(f=>{const r=f.getBoundingClientRect();return [f.src.slice(0,50),r.left,r.top,r.width,r.height,f.hasAttribute('data-tvgimy-fs')]}),fill:(document.getElementById('tvgimy-fill')||{}).textContent?1:0,mod:!!window.__tvgimy})"), flush=True)
+                    except Exception as e: print("DIAG err", fr.url[:60], e)
             try: page.evaluate("()=>window.__tvgimy.setFs(false)")
             except Exception: pass
         # favorites: add this play page, then it shows in the list
@@ -367,7 +394,7 @@ with sync_playwright() as p:
     x0 = page.evaluate("()=>window.__tvgimy.cursor.x")
     page.keyboard.down("ArrowRight")
     t = time.time()
-    while time.time() - t < 1.0:
+    while time.time() - t < 1.6:
         page.keyboard.down("ArrowRight"); time.sleep(0.05)
     page.keyboard.up("ArrowRight"); time.sleep(0.3)
     x1 = page.evaluate("()=>window.__tvgimy.cursor.x")
@@ -378,8 +405,16 @@ with sync_playwright() as p:
         except Exception: pass
     moving = [b - a for a, b in zip(xs, xs[1:]) if b != a]
     maxstep = max(moving) if moving else 0
-    check("cursor_smooth", (x1 - x0) > 250 and len(moving) >= 30 and maxstep < 40,
+    check("cursor_smooth", (x1 - x0) > 300 and len(moving) >= 30 and maxstep < 40,
           f"moved={x1-x0:.0f}px frames_moving={len(moving)} max_step={maxstep:.1f}px")
+    time.sleep(0.5)
+    xa = page.evaluate("()=>window.__tvgimy.cursor.x")
+    page.keyboard.press("ArrowLeft"); time.sleep(0.4)
+    xb = page.evaluate("()=>window.__tvgimy.cursor.x")
+    check("cursor_fine_tap", 3 <= xa - xb <= 10, f"tap moved {xa - xb:.1f}px")
+    page.goto(site, wait_until="domcontentloaded"); wait_nav(page, lambda u: True); time.sleep(1.5)
+    st = page.evaluate("()=>({m:window.__tvgimy.state.mode,c:getComputedStyle(document.getElementById('tvgimy-cursor')).display})")
+    check("cursor_mode_survives_navigation", st["m"] == "cursor" and st["c"] == "block", st)
     page.keyboard.press("PageUp"); time.sleep(0.3)
 
     # 7. guard: window.open blocked, no popups / foreign navigations during the whole run

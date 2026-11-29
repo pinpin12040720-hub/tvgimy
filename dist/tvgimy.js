@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.2.7';
+  var VERSION = '0.2.8';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -310,10 +310,11 @@
     var vid = largestVideo();
     if (vid) { fillFrame(vid, on); return; }
     var id = 'tvgimy-fill', st = document.getElementById(id);
-    var fr = document.querySelectorAll('iframe'), best = null, ba = 0;
-    for (var i = 0; i < fr.length; i++) { var r = fr[i].getBoundingClientRect(), a = r.width * r.height; if (a > ba) { ba = a; best = fr[i]; } }
+    var best = bigFrame(document);
     if (on && best) {
       if (!st) { st = document.createElement('style'); st.id = id; (document.head || document.documentElement).appendChild(st); }
+      var old = document.querySelectorAll('iframe[data-tvgimy-fs]');
+      for (var o = 0; o < old.length; o++) if (old[o] !== best) old[o].removeAttribute('data-tvgimy-fs');
       best.setAttribute('data-tvgimy-fs', '');
       st.textContent = 'iframe[data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483600!important;border:0!important;background:#000!important;transform:none!important;margin:0!important;max-width:none!important;max-height:none!important}';
     } else if (!on && st) { st.textContent = ''; var m = document.querySelectorAll('[data-tvgimy-fs]'); for (var j = 0; j < m.length; j++) m[j].removeAttribute('data-tvgimy-fs'); }
@@ -338,6 +339,7 @@
   // ================================================================ FRAME side (non-top)
   var seenCmd = {};
   function installFrame() {
+    try { window.top.postMessage({ __tvgimy: 'askFs' }, '*'); } catch (e) {}
     window.addEventListener('message', function (ev) {
       var d = ev.data;
       if (!d || d.__tvgimy !== 'cmd') return;
@@ -437,7 +439,8 @@
     '#tvgimy-osd .tg-o-row{white-space:nowrap}',
     '#tvgimy-osd .tg-o-time{display:inline-block;min-width:260px;margin-right:24px;font-size:28px;vertical-align:middle}',
     '#tvgimy-osd .tg-o-b{display:inline-block;vertical-align:middle;padding:12px 24px;margin-right:12px;border-radius:12px;background:rgba(255,255,255,.14)}',
-    '#tvgimy-osd.tg-row-btn .tg-o-b.on{background:#fff;color:#000}',
+    '#tvgimy-osd.tg-row-btn .tg-o-b.on,#tvgimy-osd.tg-row-rate .tg-o-b.on{background:#fff;color:#000}',
+    '#tvgimy-osd .tg-o-b.cur{box-shadow:inset 0 0 0 2px #ff3b30}',
     '#tvgimy-osd .tg-o-help{float:right;color:#bbb;font-size:20px;margin-top:14px}',
     'html.tvgimy-fs,html.tvgimy-fs body{overflow:hidden!important}',
     'html.tvgimy-fs [data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;z-index:2147483600!important;background:#000!important;transform:none!important}',
@@ -570,12 +573,18 @@
     if (on) { cursorPaint(); }
   }
   function cursorPaint() { ui.cursor.style.transform = 'translate3d(' + Math.round(cur.x) + 'px,' + Math.round(cur.y) + 'px,0)'; }
+  var curHideT = null;
+  function armCursorHide() {
+    clearTimeout(curHideT);
+    curHideT = setTimeout(function () { if (state.fs && state.mode === 'cursor' && !osd.on && Date.now() - cur.lastKey > 2900) ui.cursor.style.display = 'none'; }, 3000);
+  }
   function cursorDir(d, on) {
     if (on) {
+      if (ui.cursor.style.display === 'none' && state.mode === 'cursor') cursorShow(true);
       if (!cur.dirs[d]) {
         cur.dirs[d] = Date.now();
         // a quick tap (keyup before the next frame) must still move: nudge 14 px right away
-        var n = 14;
+        var n = 6;
         if (d === 'L') cur.x -= n; else if (d === 'R') cur.x += n; else if (d === 'U') cur.y -= n; else cur.y += n;
         cur.x = Math.max(0, Math.min(window.innerWidth - 4, cur.x)); cur.y = Math.max(0, Math.min(window.innerHeight - 4, cur.y));
         cursorPaint();
@@ -589,13 +598,13 @@
     cur.raf = 0;
     var now = Date.now();
     // safety: if no keydown repeat for 400ms the key was released without keyup
-    if (now - cur.lastKey > 400) cur.dirs = {};
+    if (now - cur.lastKey > 650) cur.dirs = {};
     var keys = Object.keys(cur.dirs);
-    if (!keys.length) { cursorHover(); return; }
+    if (!keys.length) { cursorHover(); armCursorHide(); return; }
     var dt = cur.lastT ? Math.min(50, t - cur.lastT) : 16; cur.lastT = t;
     var held = now - Math.min.apply(null, keys.map(function (k) { return cur.dirs[k]; }));
-    // px per second: 260 → 1500 over 1.2 s (ease-in)
-    var f = Math.min(1, held / 1200), speed = 260 + (1500 - 260) * f * f;
+    // px per second: slow for fine aiming (100 px/s for 0.35 s), then ease up to 1200 px/s by ~2 s
+    var f = Math.max(0, Math.min(1, (held - 350) / 1650)), speed = 100 + (1200 - 100) * f * f;
     var step = speed * dt / 1000, vw = window.innerWidth, vh = window.innerHeight;
     if (cur.dirs.L) cur.x -= step;
     if (cur.dirs.R) cur.x += step;
@@ -624,14 +633,14 @@
     activate(target, cur.x + 2, cur.y + 2);
   }
   function setMode(m) {
-    state.mode = m;
+    state.mode = m; store.set('mode', m);
     cursorShow(m === 'cursor');
     drawRing();
     toast(m === 'cursor' ? '游標模式（方向鍵移動、OK 點擊）' : '焦點模式（方向鍵跳選項）');
   }
 
   // ---------------------------------------------------------------- pseudo fullscreen
-  var fsEl = null;
+  var fsEl = null, fillIv = null;
   function findPlayer() {
     var sels = ['#zanpiancms_player', '#player-frame', '.MacPlayer', '#playleft', '.player-box', '.player'];
     var v = largestVideo();
@@ -641,10 +650,26 @@
       return v;
     }
     for (var j = 0; j < sels.length; j++) { var c2 = document.querySelector(sels[j]); if (c2 && visibleRect(c2)) return c2; }
-    // largest iframe
-    var fr = document.querySelectorAll('iframe'), best = null, ba = 0;
-    for (var k = 0; k < fr.length; k++) { var r = fr[k].getBoundingClientRect(), a = r.width * r.height; if (a > ba) { ba = a; best = fr[k]; } }
-    return ba > 200 * 120 ? best : null;
+    return bigFrame(document, 200 * 120);
+  }
+  // largest real iframe; skips the site's "loading" placeholder frame (gimyai /static/loader/), which is
+  // the biggest thing on a freshly opened episode until the actual player frame shows up
+  function bigFrame(root, minArea) {
+    var fr = root.querySelectorAll('iframe'), best = null, ba = 0;
+    for (var k = 0; k < fr.length; k++) {
+      if (/\/static\/loader\//.test(fr[k].src || '')) continue;
+      var r = fr[k].getBoundingClientRect(), a = r.width * r.height;
+      if (a > ba) { ba = a; best = fr[k]; }
+    }
+    return ba > (minArea || 1) ? best : null;
+  }
+  // container in fullscreen: its biggest iframe fills it (re-checked while fullscreen: players load late)
+  function markInner() {
+    if (!fsEl || fsEl.tagName === 'IFRAME') return;
+    var inner = bigFrame(fsEl);
+    var old = fsEl.querySelectorAll('iframe[data-tvgimy-fs]');
+    for (var i = 0; i < old.length; i++) if (old[i] !== inner) old[i].removeAttribute('data-tvgimy-fs');
+    if (inner && !inner.hasAttribute('data-tvgimy-fs')) inner.setAttribute('data-tvgimy-fs', '');
   }
   function setFs(on) {
     if (on === state.fs) return;
@@ -652,15 +677,11 @@
       fsEl = findPlayer();
       if (!fsEl) { toast('找不到播放器'); return; }
       fsEl.setAttribute('data-tvgimy-fs', '');
-      // inner iframe (if any) fills the container
-      var inner = null;
-      if (fsEl.tagName !== 'IFRAME') {
-        var ifs = fsEl.querySelectorAll('iframe'), ia = 0;
-        for (var q = 0; q < ifs.length; q++) { var rq = ifs[q].getBoundingClientRect(), aq = rq.width * rq.height; if (aq > ia) { ia = aq; inner = ifs[q]; } }
-      }
-      if (inner) inner.setAttribute('data-tvgimy-fs', '');
+      markInner(); // inner iframe (if any) fills the container
       document.documentElement.classList.add('tvgimy-fs');
       postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true, id: 'f' + Date.now() });
+      // frames that load later (slow players, nested iframes) still have to fill: keep re-sending
+      clearInterval(fillIv); fillIv = setInterval(function () { if (state.fs) markInner(); if (state.fs) postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true, id: 'r' + Date.now() }); else clearInterval(fillIv); }, 2000);
       state.fs = true;
       osd.idx = 1; showOsd('bar');
     } else {
@@ -685,10 +706,10 @@
     { id: 'rw', label: function () { return '◀◀ 10'; }, run: function () { seekBy(-10); } },
     { id: 'pp', label: function () { return vs.p ? '▶ 播放' : '❚❚ 暫停'; }, run: function () { togglePlay(); } },
     { id: 'ff', label: function () { return '10 ▶▶'; }, run: function () { seekBy(10); } },
-    { id: 'rate', label: function () { return '倍速 ' + (vs.r || 1) + 'x'; }, run: function () { var r = store.get('rate', 1), i = RATES.indexOf(r); setRate(RATES[(i + 1) % RATES.length]); } },
+    { id: 'rate', label: function () { return '倍速 ' + (vs.r || 1) + 'x'; }, run: function () { osd.row = 'rate'; osd.ri = Math.max(0, RATES.indexOf(store.get('rate', 1))); } },
     { id: 'prev', label: function () { return '|◀ 上一集'; }, run: function () { goEp(-1); } },
     { id: 'next', label: function () { return '下一集 ▶|'; }, run: function () { goEp(1); } },
-    { id: 'cur', label: function () { return '游標'; }, run: function () { hideOsd(); setMode('cursor'); } },
+    { id: 'cur', label: function () { return state.mode === 'cursor' ? '關閉游標' : '游標'; }, run: function () { var m = state.mode === 'cursor' ? 'focus' : 'cursor'; hideOsd(); setMode(m); } },
     { id: 'exit', label: function () { return '離開全螢幕'; }, run: function () { setFs(false); } }
   ];
   function fmtT(x) {
@@ -710,10 +731,17 @@
     ui.osd.querySelector('.tg-o-fill').style.width = pct + '%';
     ui.osd.querySelector('.tg-o-knob').style.left = pct + '%';
     ui.osd.querySelector('.tg-o-time').textContent = fmtT(t) + ' / ' + (vs.d ? fmtT(vs.d) : '--:--');
-    var h = '';
-    for (var i = 0; i < OSD_BTNS.length; i++) h += '<span class="tg-o-b' + (i === osd.idx ? ' on' : '') + '">' + OSD_BTNS[i].label() + '</span>';
+    var h = '', i;
+    if (osd.row === 'rate') {
+      var rc = store.get('rate', 1);
+      h = '<span class="tg-o-time" style="min-width:0">倍速</span>';
+      for (i = 0; i < RATES.length; i++) h += '<span class="tg-o-b' + (i === osd.ri ? ' on' : '') + (RATES[i] === rc ? ' cur' : '') + '">' + RATES[i] + 'x</span>';
+    } else {
+      for (i = 0; i < OSD_BTNS.length; i++) h += '<span class="tg-o-b' + (i === osd.idx ? ' on' : '') + '">' + OSD_BTNS[i].label() + '</span>';
+    }
     ui.osd.querySelector('.tg-o-btns').innerHTML = h;
-    ui.osd.querySelector('.tg-o-help').textContent = osd.row === 'bar' ? '◀ ▶ 快退/快轉　▼ 按鈕　返回 收起' : '◀ ▶ 選擇　OK 執行　▲ 進度條　返回 收起';
+    ui.osd.querySelector('.tg-o-help').textContent = osd.row === 'bar' ? '◀ ▶ 快退/快轉　▼ 按鈕　返回 收起　頻道▼ 離開全螢幕'
+      : osd.row === 'rate' ? '◀ ▶ 選倍速　OK 確定　返回 取消' : '◀ ▶ 選擇　OK 執行　▲ 進度條　返回 收起';
   }
   var osdTick = null;
   function showOsd(row) {
@@ -721,17 +749,19 @@
     if (row) osd.row = row;
     osd.on = true; state.osd = true;
     ui.osd.style.display = 'block'; ui.hint.style.display = 'none';
+    if (state.mode === 'cursor') ui.cursor.style.display = 'none';
     paintOsd(); armOsd();
     if (!osdTick) osdTick = setInterval(function () { if (osd.on) paintOsd(); }, 500);
   }
   function armOsd() {
     clearTimeout(osd.timer);
-    osd.timer = setTimeout(function () { if (!vs.p) hideOsd(); else armOsd(); }, osd.row === 'btn' ? 8000 : 5000);
+    osd.timer = setTimeout(function () { if (!vs.p) hideOsd(); else armOsd(); }, osd.row === 'bar' ? 5000 : 8000);
   }
   function hideOsd() {
     osd.on = false; state.osd = false; clearTimeout(osd.timer);
     if (osdTick) { clearInterval(osdTick); osdTick = null; }
     if (ui.osd) ui.osd.style.display = 'none';
+    if (state.mode === 'cursor') cursorShow(true);
   }
   function togglePlay() {
     video('toggle');
@@ -772,6 +802,13 @@
       else if (!repeat) { osd.idx = 1; showOsd('btn'); }
       return true;
     }
+    if (osd.row === 'rate') {
+      if (d === 'L') osd.ri = Math.max(0, osd.ri - 1);
+      else if (d === 'R') osd.ri = Math.min(RATES.length - 1, osd.ri + 1);
+      else if (!repeat) osd.row = 'btn';
+      showOsd();
+      return true;
+    }
     if (osd.row === 'bar') {
       if (d === 'L' || d === 'R') seekBy(d === 'L' ? -1 : 1, repeat);
       else if (d === 'D' && !repeat) { osd.idx = 1; showOsd('btn'); }
@@ -786,6 +823,7 @@
     return true;
   }
   function osdEnter() {
+    if (osd.on && osd.row === 'rate') { setRate(RATES[osd.ri]); vs.r = RATES[osd.ri]; osd.row = 'btn'; showOsd(); return; }
     if (osd.on && osd.row === 'btn') { var b = OSD_BTNS[osd.idx]; b.run(); if (state.fs && b.id !== 'cur') showOsd(); return; }
     togglePlay();
   }
@@ -888,7 +926,7 @@
     toast('已關閉分頁');
   }
   // ---- playback speed
-  var RATES = [0.75, 1, 1.25, 1.5, 2, 3];
+  var RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3];
   function setRate(r) { store.set('rate', r); video('rate', r); toast('倍速 ' + r + 'x'); }
   function reapplyRate() { var r = store.get('rate', 1); if (r !== 1) video('rate', r); }
   function menuKey(k) {
@@ -909,7 +947,7 @@
     return true;
   }
   // ---- cross-site navigation: localStorage is per site, so carry shared state in the URL hash
-  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter'];
+  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter', 'mode', 'fsNext'];
   function nav(u) {
     try {
       var a = document.createElement('a'); a.href = u;
@@ -1059,23 +1097,31 @@
       case KEY.FF: if (state.fs) seekBy(1, repeat); else { video('seek', 30); toast('快轉 30 秒'); } return true;
       case KEY.RW: if (state.fs) seekBy(-1, repeat); else { video('seek', -10); toast('倒退 10 秒'); } return true;
       case KEY.RETURN: case KEY.ESC:
-        if (state.mode === 'cursor') { setMode('focus'); if (state.fs) showOsd('btn'); return true; }
-        if (state.fs && osd.on) { hideOsd(); return true; }
-        if (state.fs) { setFs(false); return true; }
+        if (repeat) return true;
+        if (state.fs) {
+          if (!osd.on) { osd.idx = 1; showOsd('btn'); }
+          else if (osd.row === 'rate') { osd.row = 'btn'; showOsd(); }
+          else hideOsd();
+          return true;
+        }
+        if (onPlayPage() && Date.now() - backArm > 2500) { backArm = Date.now(); toast('再按一次返回 回上一頁'); return true; }
+        backArm = 0;
         if (history.length > 1) { history.back(); return true; }
         return false;
     }
     if (k >= 37 && k <= 40) {
       var d = k === KEY.LEFT ? 'L' : k === KEY.RIGHT ? 'R' : k === KEY.UP ? 'U' : 'D';
-      if (state.fs && state.mode !== 'cursor') return osdKey(k, repeat);
+      if (state.fs && (state.mode !== 'cursor' || osd.on)) return osdKey(k, repeat);
       if (state.mode === 'cursor') { cursorDir(d, true); return true; }
       moveFocus(d); return true;
     }
     handled = false;
     return handled;
   }
+  var backArm = 0;
+  function onPlayPage() { return vs.d > 0 || /\/(video|play)\//.test(location.pathname); }
   function shortEnter() {
-    if (state.mode === 'cursor') { cursorClick(); return; }
+    if (state.mode === 'cursor' && !(state.fs && osd.on)) { cursorClick(); return; }
     if (state.fs) { osdEnter(); return; }
     if (!focusEl) { moveFocus('D'); return; }
     activate(focusEl);
@@ -1095,12 +1141,14 @@
       else if (d.__tvgimy === 'toast') toast(d.msg);
       else if (d.__tvgimy === 'log') { var all = store.get('log', []); all.push(d.e); store.set('log', all.slice(-60)); }
       else if (d.__tvgimy === 'vstat') onVstat(d.s);
+      else if (d.__tvgimy === 'askFs') { if (state.fs) postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true, id: 'a' + Date.now() }); }
       else if (d.__tvgimy === 'playing') { log('playing-recv', ''); reapplyRate(); autoFs(); }
       else if (d.__tvgimy === 'wantFs') { if (!state.fs) setFs(true); }
       else if (d.__tvgimy === 'exitFs') { if (state.fs) setFs(false); }
     });
     window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') { reapplyRate(); autoFs(); } }, true);
     window.addEventListener('load', function () { try { syncTab(); } catch (e) {} });
+    window.addEventListener('beforeunload', function () { if (state.fs) store.set('fsNext', Date.now()); });
     function ready() {
       buildUI();
       // keep focus in top document so remote keys reach us
@@ -1114,15 +1162,23 @@
       }, 500);
       pushRecent(location.href.split('#')[0]);
       syncTab();
-      if (Date.now() - store.get('fsNext', 0) < 120000) setTimeout(function () { video('play'); }, 3000); // next episode: start it
+      if (store.get('mode', 'focus') === 'cursor') { state.mode = 'cursor'; cursorShow(true); drawRing(); }
+      if (Date.now() - store.get('fsNext', 0) < 120000) { store.set('fsNext', 0); restoreFs(); }
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
   }
   var autoFsDone = false;
-  function autoFs() {
-    var carried = Date.now() - store.get('fsNext', 0) < 120000; // came here via 下一集/上一集 in fullscreen
-    if ((!store.get('autofs', false) && !carried) || autoFsDone || state.fs) return;
-    autoFsDone = true; store.set('fsNext', 0); setTimeout(function () { setFs(true); }, 300);
+  function autoFs() { if (!store.get('autofs', false) || autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
+  // previous page was in fullscreen (下一集/上一集, or the site's own auto-next): go fullscreen as soon
+  // as a player shows up, then keep nudging it to play (gimyai does not autoplay)
+  function restoreFs() {
+    var n = 0, plays = 0;
+    var iv = setInterval(function () {
+      n++;
+      if (!state.fs) { var pl = findPlayer(); if (pl && visibleRect(pl)) setFs(true); }
+      if (state.fs && n % 5 === 0 && (vs.p || !vs.d) && plays < 8) { plays++; video('play'); }
+      if (n > 100 || (state.fs && vs.d && !vs.p)) clearInterval(iv);
+    }, 300);
   }
 
   // Same-origin child frames that missed injection (e.g. TizenBrew's loader skipped them because the

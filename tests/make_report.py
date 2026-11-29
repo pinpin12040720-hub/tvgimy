@@ -135,6 +135,7 @@ ul {{ margin:4px 0 8px 18px; padding:0; }}
 <h2>已知限制</h2>
 <ul>
 <li>電視無法截圖，畫面圖是電腦模擬。</li>
+<li>上一輪在 gimyai 量到的畫面寬度 1416，這輪 4 次實機都沒再出現（量到的都是 1920×1080），判定是上一輪殘留狀態造成，先結案。</li>
 <li>HA 送不出 KEY_CHDOWN，所以測試裡 頻道▼ 用 CDP 觸發；你手上的實體遙控器按 頻道▼ 正常。</li>
 <li>觀看紀錄存在電視瀏覽器的 localStorage，最多 20 筆，跨 gimytv／gimyai 會一起帶。清掉 TizenBrew 資料就會一起清掉。</li>
 </ul>

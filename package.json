@@ -1,12 +1,12 @@
 {
   "name": "tvgimy",
   "appName": "TV 劇迷瀏覽",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Remote-friendly ad-filtered viewer for gimytv.biz / gimyai.tw on Samsung Tizen (TizenBrew mods module)",
   "packageType": "mods",
   "websiteURL": "https://gimytv.biz/",
   "main": "dist/tvgimy.js",
-  "evaluateScriptOnDocumentStart": true,
+  "evaluateScriptOnDocumentStart": false,
   "keys": ["MediaPlayPause", "MediaPlay", "MediaPause", "MediaFastForward", "MediaRewind", "ChannelUp", "ChannelDown", "ColorF0Red", "ColorF1Green", "ColorF2Yellow", "ColorF3Blue"],
   "license": "MIT"
 }

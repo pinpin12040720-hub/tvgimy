@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   if (window.__tvgimy) return;
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config

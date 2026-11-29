@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MOD = open(os.path.join(ROOT, "dist", "tvgimy.js"), encoding="utf-8").read()
+MOD = open(os.path.join(ROOT, "dist", "loader.js" if "--loader" in sys.argv else "tvgimy.js"), encoding="utf-8").read()
 UA = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 5.5) AppleWebKit/537.36 (KHTML, like Gecko) 69.0.3497.106.1/5.5 TV Safari/537.36"
 site, out = sys.argv[1], sys.argv[2]
 LATE = "--late" in sys.argv  # TizenBrew evaluateScriptOnDocumentStart=false: Runtime.evaluate per context, after creation

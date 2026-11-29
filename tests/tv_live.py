@@ -231,7 +231,6 @@ nx = js("window.__tvgimy.epLink(1)")
 if isinstance(nx, str):
     jsall(VSET % "v.duration-6"); time.sleep(4)
     cd = js("window.__tvgimy.nextCd()")
-    shot("05_next_countdown")
     check("end_shows_next_countdown", cd is True, js(ST))
     u0 = js("location.href")
     key("KEY_RETURN"); time.sleep(0.8)
@@ -240,6 +239,7 @@ if isinstance(nx, str):
     nx = js("window.__tvgimy.epLink(1)"); u0 = js("location.href")
     jsall(VSET % "v.duration-6"); time.sleep(4)
     cd = js("window.__tvgimy.nextCd()")
+    shot("05_next_countdown")  # slow (~4 s): the countdown may already have rolled on, same result
     key("KEY_ENTER"); time.sleep(25)
     s = js(ST); g = vgeo()
     check("countdown_ok_plays_next_fs", cd is True and s.get("url", "").split("#")[0] == nx.split("#")[0] and s.get("fs") and g and g["w"] * g["h"] >= 0.9 * 1920 * 1080, {"cd": cd, "s": s, "g": g})

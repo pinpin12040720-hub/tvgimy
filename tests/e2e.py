@@ -406,7 +406,7 @@ with sync_playwright() as p:
                 page.screenshot(path=f"{out}/6_next_countdown.png")
                 check("end_shows_next_countdown", cd)
                 u0 = page.url
-                page.keyboard.press("Escape"); time.sleep(3)
+                page.keyboard.press("Escape"); time.sleep(5)
                 check("return_cancels_countdown", not page.evaluate("()=>window.__tvgimy.nextCd()") and page.url == u0, page.url)
                 # fresh page, end again; OK = play the next one now
                 page.reload(wait_until="domcontentloaded"); time.sleep(3); tvkey(page, 415)

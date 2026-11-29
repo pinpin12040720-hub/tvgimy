@@ -240,7 +240,7 @@ if isinstance(nx, str):
     cd = js("window.__tvgimy.nextCd()")
     if cd is True: key("KEY_RETURN")
     check("end_shows_next_countdown", cd is True, cd)
-    time.sleep(0.5)
+    time.sleep(9)  # past the end: neither our countdown nor the site's own auto-next may move on
     check("return_cancels_countdown", js("window.__tvgimy.nextCd()") is False and js("location.href") == u0 and js("window.__tvgimy.state.fs"), js(ST))
     jsall(VSET % "v.duration/2"); time.sleep(3)
     nx = js("window.__tvgimy.epLink(1)"); u0 = js("location.href")

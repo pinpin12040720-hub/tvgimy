@@ -424,6 +424,7 @@
     '#tvgimy-chrome .tg-omni input{width:100%;background:transparent;border:0;color:#fff;font-size:24px;outline:0;padding:0}',
     '#tvgimy-chrome .tg-bm{background:#35363a;border-top:1px solid #4a4d51;padding:6px 14px}',
     '#tvgimy-chrome .tg-chip{padding:8px 16px;border-radius:18px;max-width:300px;overflow:hidden;text-overflow:ellipsis;color:#d0d3d7}',
+    '#tvgimy-chrome .tg-chip.tg-cw{max-width:460px;color:#fff;box-shadow:inset 3px 0 0 #e50914}',
     '#tvgimy-chrome .tg-hint{color:#9aa0a6;font-size:20px;margin-left:auto}',
     '#tvgimy-chrome .tg-on{box-shadow:inset 0 0 0 4px #8ab4f8;background:#4a4d51!important;color:#fff}',
     '#tvgimy-menu .it.on{background:#ffcc00;color:#000}',
@@ -786,7 +787,10 @@
     vs = s;
     histSave(s.p || s.e);
     // players often loop or never fire 'ended' (HLS): treat the last seconds as the end
-    if (s.d > 120 && (s.e || (!s.p && s.t >= s.d - 4))) startNextCd(); // short = pre-roll ad
+    // countdown over the last 10 s, so it reaches 0 together with the site's own auto-next (if any)
+    if (s.d > 120 && (s.e || (!s.p && s.t >= s.d - 10))) startNextCd(); // short = pre-roll ad
+    // cancelled: stop just before the end, otherwise the site's own auto-next would still jump
+    if (cdDismissed && !s.p && s.d > 120 && s.t >= s.d - 1.2 - 0.6 * (s.r || 1)) video('pause');
     else if (cdDismissed && s.d && s.t < s.d - 30) cdDismissed = false; // rewound / looped: the next end counts again
     if (osd.on) paintOsd();
     if (s.p && osd.on) armOsd(); // paused: keep it up
@@ -1075,7 +1079,7 @@
     // bookmarks bar
     var r2 = { el: el('div', { 'class': 'tg-row tg-bm' }), cells: [] };
     HOME_SITES.forEach(function (s2) { cell(r2, 'tg-chip', '◆ ' + s2.name, function () { closeBar(); nav(s2.url); }); });
-    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip', '▶ ' + histChip(h), function () { closeBar(); histGo(h); }); });
+    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip tg-cw', '▶ ' + histChip(h), function () { closeBar(); histGo(h); }); });
     store.get('fav', []).slice(0, 12).forEach(function (f) { cell(r2, 'tg-chip', '★ ' + short(f), function () { closeBar(); nav(f.u); }); });
     r2.el.appendChild(el('div', { 'class': 'tg-hint' }, '返回 關閉　長按 OK 也能叫出'));
     [r0, r1, r2].forEach(function (r) { c.appendChild(r.el); bar.rows.push(r); });

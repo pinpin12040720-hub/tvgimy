@@ -257,11 +257,18 @@ with sync_playwright() as p:
         check("speed_1_5x", ok and rate == 1.5, f"picked={ok} rate={rate}")
         if not fs:
             page.keyboard.press("PageDown"); time.sleep(1)  # == ChannelDown
+        # aliplayer on the TV centres its video with translate(-50%,-50%); our fill must neutralise it
+        for fr in page.frames:
+            try:
+                fr.evaluate("()=>{if(!document.querySelector('video'))return;const s=document.createElement('style');s.textContent='video{transform:translate(-50%,-50%)}';document.head.appendChild(s)}")
+            except Exception:
+                pass
+        time.sleep(0.5)
         # geometry of the largest video in top-page coordinates
         geo = None
         for fr in page.frames:
             try:
-                r = fr.evaluate("()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(!v)return null;const r=v.getBoundingClientRect();return {w:r.width,h:r.height}}")
+                r = fr.evaluate("()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(!v)return null;const r=v.getBoundingClientRect();const W=innerWidth,H=innerHeight;const vw=Math.max(0,Math.min(r.right,W)-Math.max(r.left,0)),vh=Math.max(0,Math.min(r.bottom,H)-Math.max(r.top,0));return {w:vw,h:vh,l:r.left,t:r.top}}")
                 if r and (not geo or r["w"] * r["h"] > geo["w"] * geo["h"]):
                     geo = r
             except Exception:
@@ -274,16 +281,32 @@ with sync_playwright() as p:
         page.keyboard.press("ArrowRight"); time.sleep(1.5)
         tB = vid.evaluate("()=>document.querySelector('video').currentTime")
         check("fs_right_seeks", tB > tA + 8, f"{tA:.1f}->{tB:.1f}")
+        O = "()=>{const t=window.__tvgimy,o=document.getElementById('tvgimy-osd');return {on:t.osd.on,row:t.osd.row,idx:t.osd.idx,disp:getComputedStyle(o).display,time:o.querySelector('.tg-o-time').textContent,vs:t.vs(),m:t.state.mode,fs:t.state.fs,c:getComputedStyle(document.getElementById('tvgimy-cursor')).display,btns:[...o.querySelectorAll('.tg-o-b')].map(x=>x.textContent)}}"
+        st = page.evaluate(O)
+        check("osd_shows_progress", st["on"] and st["disp"] == "block" and st["vs"]["d"] > 0 and "/" in st["time"], st)
+        page.screenshot(path=f"{out}/5a_osd.png")
         short_enter(page); time.sleep(1)
         paused = vid.evaluate("()=>document.querySelector('video').paused")
         check("fs_enter_pauses", paused)
-        page.keyboard.press("ArrowDown"); time.sleep(0.5)
-        st = page.evaluate("()=>({m:window.__tvgimy.state.mode,fs:window.__tvgimy.state.fs,c:getComputedStyle(document.getElementById('tvgimy-cursor')).display})")
-        check("fs_arrow_shows_cursor", st["m"] == "cursor" and st["fs"] and st["c"] == "block", st)
+        page.keyboard.press("ArrowDown"); time.sleep(0.4)
+        st = page.evaluate(O)
+        check("osd_button_row", st["on"] and st["row"] == "btn" and st["idx"] == 1 and st["vs"]["p"], st)
+        r0 = st["vs"]["r"]
+        page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); time.sleep(0.2); short_enter(page); time.sleep(1)
+        st = page.evaluate(O)
+        check("osd_rate_button", st["idx"] == 3 and st["vs"]["r"] != r0, {"r0": r0, "r1": st["vs"]["r"], "btn": st["btns"][3]})
+        page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight"); time.sleep(0.2); short_enter(page); time.sleep(0.6)
+        st = page.evaluate(O)
+        check("fs_cursor_button", st["m"] == "cursor" and st["fs"] and st["c"] == "block" and not st["on"], st)
         page.screenshot(path=f"{out}/5b_fs_cursor.png")
         page.keyboard.press("Escape"); time.sleep(0.5)
-        st = page.evaluate("()=>({m:window.__tvgimy.state.mode,fs:window.__tvgimy.state.fs})")
-        check("return_leaves_cursor_keeps_fs", st["m"] == "focus" and st["fs"], st)
+        st = page.evaluate(O)
+        check("return_leaves_cursor_keeps_fs", st["m"] == "focus" and st["fs"] and st["on"], st)
+        page.keyboard.press("Escape"); time.sleep(0.5)
+        st = page.evaluate(O)
+        check("return_hides_osd_keeps_fs", st["fs"] and not st["on"], st)
+        print("INFO next_episode", page.evaluate("()=>window.__tvgimy.epLink(1)"), flush=True)
+        page.evaluate("()=>localStorage.setItem('tvgimy.rate','1')")
         page.keyboard.press("Escape"); time.sleep(1)
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
         check("return_exits_fullscreen", not fs)

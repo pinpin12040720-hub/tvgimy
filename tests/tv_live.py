@@ -54,6 +54,20 @@ def vgeo():
     return best
 
 
+def jsall(expr):
+    q = expr.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\$").replace("`", "\`")
+    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node ctxs.js {PORT} "{q}"'],
+                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
+    return [l for l in r.stdout.splitlines() if not l.rstrip().endswith(" 0") and "null" not in l[-6:]]
+
+
+# diagnostics: who pauses the video (records pause() callers and media events in every frame)
+SPY = ("(function(){var v=document.querySelector('video');if(!v)return 0;window.__pv=[];if(!window.__pp){window.__pp=1;var op=HTMLMediaElement.prototype.pause;"
+       "HTMLMediaElement.prototype.pause=function(){window.__pv.push('PAUSE()@'+Date.now()%100000+' '+(new Error().stack||'').split('\\n').slice(2,7).join('|').replace(/https:[^ )]*\//g,''));return op.apply(this,arguments)};"
+       "['pause','play','seeking','seeked','waiting','playing'].forEach(function(n){v.addEventListener(n,function(){window.__pv.push(n+'@'+Date.now()%100000)})})}return 1})()")
+SPYGET = "(function(){var v=document.querySelector('video');if(!v)return 0;return [v.paused,(window.__pv||[]).slice(-14)]})()"
+
+
 def check(name, ok, detail=""):
     res[name] = bool(ok)
     print(("PASS " if ok else "FAIL ") + name + "  " + json.dumps(detail, ensure_ascii=False)[:300], flush=True)
@@ -70,6 +84,7 @@ js(f"location.href='{PLAY}'")
 time.sleep(15)
 s = js(ST)
 check("play_page_loaded", s.get("mod") and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
+jsall(SPY)
 check("no_auto_fullscreen", s.get("mod") and not s.get("fs") and not s.get("native"), s)
 
 chdown(); time.sleep(2.5)
@@ -104,12 +119,15 @@ if s.get("fs"):
     key("KEY_DOWN"); time.sleep(1.2)
     s = js(ST)
     check("down_button_row", s.get("osd") and s.get("row") == "btn" and s.get("idx") == 1, s)
+    p0 = (s.get("vs") or {}).get("p")  # gimyai does not autoplay: the video may start paused
     key("KEY_ENTER"); time.sleep(2)
     s = js(ST)
-    check("ok_button_pauses", (s.get("vs") or {}).get("p") is True and s.get("osd"), s)
+    check("ok_button_toggles", (s.get("vs") or {}).get("p") is (not p0) and s.get("osd"), {"p0": p0, "s": s})
+    if not res["ok_button_toggles"]:
+        print("DIAG", jsall(SPYGET), flush=True)
     key("KEY_ENTER"); time.sleep(2)
     s = js(ST)
-    check("ok_button_resumes", (s.get("vs") or {}).get("p") is False, s)
+    check("ok_button_toggles_back", (s.get("vs") or {}).get("p") is p0, {"p0": p0, "s": s})
     if s.get("osd"):
         key("KEY_RETURN"); time.sleep(1.2)
     key("KEY_RETURN"); time.sleep(2)

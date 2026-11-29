@@ -64,3 +64,16 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
 - gimyai 播放器 iframe 的初始 about:blank window 會被沿用，舊載入器的 window 旗標讓真正頁面被跳過 → 模組主動把快取程式注入沒載到的同網域子 frame；載入器旗標改為每份 document（0.2.6；新載入器要等 TizenBrew 服務重啟才生效，模組端的補救立即有效）。載入器加每分鐘換的網址參數（電視不理快取控制）。
 - **實機測試** `tests/tv_live.py <CDP埠> [播放頁]`：HA `remote.send_command` 送真遙控鍵＋電視 CDP 讀狀態。gimytv / gimyai 全過。HA 的 Samsung 整合送不到 KEY_CHDOWN（真遙控器可以，keyCode 428），腳本改用 CDP 觸發；HA 也不能長按，長按 OK 用 CDP Input.dispatchKeyEvent 實測通過。
 - 電視 CDP：TizenBrew 以偵錯模式啟動 app，偵錯埠（每次啟動不同，30000–65535）在區網開放，從 HA 跑 `nmap` 找 `/json`。
+
+## 0.2.7（2026-11-29）
+- **全螢幕只剩 1/4 修好**：aliplayer 在電視上用 `left:50%;top:50%;transform:translate(-50%,-50%)` 置中 video，我們的 fill 規則把 left/top 改成 0 卻沒清 transform，畫面往左上偏半格，只剩右下 1/4。fill 規則補 `transform:none!important` 等。e2e 會先注入同樣的 transform，並改量「畫面內可見面積」。
+- **全螢幕控制列（OSD）**：底部有標題、進度條、時間，以及按鈕「◀◀10／播放暫停／10▶▶／倍速／上一集／下一集／游標／離開全螢幕」。
+  - 控制列隱藏時：◀▶ 快退/快轉（按住加速 10→30→60 秒），OK 播放/暫停，▲▼ 叫出按鈕列，返回 離開全螢幕。
+  - 進度條列：◀▶ 跳轉，▼ 到按鈕列。
+  - 按鈕列：◀▶ 選擇，OK 執行，▲ 回進度條，返回或 ▼ 收起。
+  - 播放中，按鈕列 8 秒、進度條 5 秒自動收起；暫停時常駐。
+  - 頻道▲ 仍是游標。
+  - 播放狀態由各 frame 的 video 事件（timeupdate/pause/…）postMessage 給頂層。
+- **下一集**：找本頁「同網址、最後一段數字 ±1」的連結（gimytv `/video/x-12.html`、gimyai `/play/x-2-1.html` 都適用）。跳過去後，播放開始時自動回到全螢幕。
+- **模組清單版本號不用冷開機也能更新**：TizenBrew 服務在 `ws://127.0.0.1:8081`（只綁本機）。從電視頁面（CDP evaluate）送 `{type:4,payload:true}`（GetModules + 重抓），它會重新從 jsDelivr 讀 package.json。記得先 purge jsDelivr。主檔快取（debugger.js 以 fullName 為 key）仍要服務重啟才會清，但 loader 每頁自己抓 raw，不受影響。
+- gimyai 開播放頁不會自動播放（是網站行為），按 OK 開始。

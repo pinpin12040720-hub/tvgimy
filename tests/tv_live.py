@@ -235,7 +235,7 @@ shot("04_bar_continue")
 key("KEY_RETURN"); time.sleep(1.5)
 nx = js("window.__tvgimy.epLink(1)")
 if isinstance(nx, str):
-    jsall(VSET % "v.duration-6"); time.sleep(4)
+    jsall(VSET % "v.duration-14"); time.sleep(5)  # countdown starts at 10 s left; Return must land before the end
     u0 = js("location.href")
     cd = js("window.__tvgimy.nextCd()")
     if cd is True: key("KEY_RETURN")

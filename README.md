@@ -1,0 +1,43 @@
+# tvgimy — 三星電視用的劇迷瀏覽模組（TizenBrew）
+
+在 Samsung QA65Q70T（Tizen 5.5）上透過 TizenBrew 注入到 gimytv.biz／gimyai.tw 的腳本：擋廣告＋遙控器好操作＋一鍵全螢幕。
+單檔 `dist/tvgimy.js`（ES5，無 build），`package.json` 是 TizenBrew 模組描述（packageType `mods`、`evaluateScriptOnDocumentStart: true`）。
+
+## 遙控器（只用實體鍵；紅綠黃藍鍵若有也能用）
+| 鍵 | 一般頁 | 全螢幕 |
+|---|---|---|
+| 方向鍵 | 焦點模式：在連結/按鈕間跳（黃框）；游標模式：平滑移動（按住加速） | ◀▶ 倒退/快轉 10 秒 |
+| OK（短按） | 開啟焦點項／游標點擊 | 播放/暫停 |
+| OK（長按 0.65 秒） | 選單：兩站首頁、最近、輸入網址、上一頁、重整、模式、過濾開關、診斷 | — |
+| 頻道 ▲ | 切換 游標 ↔ 焦點 | — |
+| 頻道 ▼ | 進入全螢幕 | 離開全螢幕 |
+| 返回 | 游標模式→回焦點；否則上一頁 | 離開全螢幕 |
+| 播放/暫停 鍵 | 播放/暫停 | 同左 |
+- 影片開始播放時**自動全螢幕**（CSS 偽全螢幕，不靠 Fullscreen API；跨網域 iframe 播放器以 postMessage 逐層撐滿）
+
+## 擋什麼
+- `window.open`（含從 iframe 拿乾淨 open 的繞法）、未掛載的 `<a target=_blank>.click()` 彈窗
+- 點擊時在最前面攔截：同站連結由模組自己導航（劫持腳本跑不到），外站連結一律擋
+- 已知廣告網域的 script/iframe（動態插入＋解析插入）、gimyai 的 `bottomst.js`
+- 全螢幕遮罩（fixed/absolute、z≥1000、蓋 ≥45% 畫面、不含影片）
+- 選單可關閉過濾（相容模式），診斷紀錄看被擋了什麼
+
+## 測試（電腦模擬，**不是電視實測**）
+`python -I tests/e2e.py <site> <outdir> [--dns <server>]`：Playwright Chromium、Tizen UA、1920×1080，腳本以 add_init_script 注入（等同 TizenBrew 的 addScriptToEvaluateOnNewDocument）。15 項：載入、焦點移動、OK 開詳情、OK 開播放頁、影片出現、播放、偽全螢幕覆蓋率、全螢幕快轉、OK 暫停、返回離開、游標平滑度、window.open 被擋、無外站跳轉。
+
+2026-11-29 結果：
+| 站 | 無 DNS 過濾 | AdGuard 94.140.14.14 | Control D 76.76.2.2 |
+|---|---|---|---|
+| gimytv.biz | 15/15 | 15/15 | 14/15：**影片不播**（Control D 擋片源 `v.fengbao14.com`） |
+| gimyai.tw | 15/15 | 15/15 | 15/15 |
+- 游標：按住 1 秒移動約 600 px、每幀最多 20–21 px、60 幀內 63 幀在動
+- 即使不開 DNS 過濾，`zr.mucuslotos.com`（gimytv 遮罩載入器）與 `union.maccms.la` 也被模組擋下
+
+## 未在電視上驗證（NOT VERIFIED）
+- Chromium 69 實際相容性（已用 acorn 檢查 ES2017 語法）
+- TizenBrew 是否把腳本注入到跨網域 iframe（gimyai 的播放器在 v.attzy.com）
+- 頻道▲▼／播放鍵是否經 TizenBrew `keys` 註冊後送進網頁
+- TV 上按住方向鍵的 keydown 重複頻率與 keyup 行為（模組另有 400 ms 無重複即停的保險）
+
+## 發佈
+TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → 需要公開 repo，待使用者同意。

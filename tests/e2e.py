@@ -1,0 +1,241 @@
+"""End-to-end check of dist/tvgimy.js on the real sites, in desktop Chromium posing as the TV.
+
+NOT a TV test: Playwright Chromium is much newer than Tizen 5.5's Chromium 69, and keys are emulated.
+usage: python -I tests/e2e.py <site-url> <outdir> [--dns 76.76.2.2]
+"""
+import json, os, sys, time
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MOD = open(os.path.join(ROOT, "dist", "tvgimy.js"), encoding="utf-8").read()
+UA = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 5.5) AppleWebKit/537.36 (KHTML, like Gecko) 69.0.3497.106.1/5.5 TV Safari/537.36"
+site, out = sys.argv[1], sys.argv[2]
+dns_srv = sys.argv[sys.argv.index("--dns") + 1] if "--dns" in sys.argv else None
+os.makedirs(out, exist_ok=True)
+base = ".".join(urlparse(site).hostname.split(".")[-2:])
+res = {"site": site, "dns": dns_srv, "checks": {}, "navs": [], "popups": [], "foreign_main_navs": []}
+cache = {}
+
+
+def dns_blocked(h):
+    if not dns_srv or not h:
+        return False
+    if h not in cache:
+        import dns.resolver
+        r = dns.resolver.Resolver(configure=False); r.nameservers, r.lifetime = [dns_srv], 4
+        try:
+            ans = [a.to_text() for a in r.resolve(h, "A")]
+            cache[h] = (not ans) or all(a in ("0.0.0.0", "127.0.0.1") for a in ans)
+        except dns.resolver.NoAnswer:
+            cache[h] = False
+        except Exception:
+            cache[h] = True
+    return cache[h]
+
+
+def check(name, ok, detail=""):
+    res["checks"][name] = {"ok": bool(ok), "detail": detail}
+    print(("PASS " if ok else "FAIL ") + name + ("  " + str(detail) if detail else ""), flush=True)
+
+
+def tvkey(page, code, typ="both"):
+    js = "([c,t])=>{function f(type){const e=new KeyboardEvent(type,{bubbles:true,cancelable:true});Object.defineProperty(e,'keyCode',{get:()=>c});Object.defineProperty(e,'which',{get:()=>c});window.dispatchEvent(e)} if(t!=='up')f('keydown'); if(t!=='down')f('keyup');}"
+    page.evaluate(js, [code, typ])
+
+
+def vstate(page):
+    best = None
+    for fr in page.frames:
+        try:
+            r = fr.evaluate("()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];return v?{t:v.currentTime,p:v.paused,rs:v.readyState,src:(v.currentSrc||'').slice(0,60)}:null}")
+            if r and (best is None or r["rs"] > best["rs"] or r["t"] > best["t"]):
+                best = dict(r, frame=fr.url[:60])
+        except Exception:
+            pass
+    return best
+
+
+def short_enter(page):
+    page.keyboard.down("Enter"); time.sleep(0.12); page.keyboard.up("Enter")
+
+
+def wait_nav(page, pred, timeout=20):
+    try:
+        page.wait_for_url(lambda u: pred(u), timeout=timeout * 1000, wait_until="commit")
+        return True
+    except Exception:
+        return False
+
+
+def focus_first(page, pattern):
+    return page.evaluate("""(p)=>{const re=new RegExp(p);const a=[...document.querySelectorAll('a[href]')].find(x=>re.test(x.getAttribute('href'))&&x.getBoundingClientRect().width>20);
+      if(!a) return null; a.scrollIntoView({block:'center'}); window.__tvgimy.moveFocus('D'); // init ring
+      // walk focus to this element via the module's own setFocus path
+      return a.href;}""", pattern)
+
+
+with sync_playwright() as p:
+    b = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+    ctx = b.new_context(user_agent=UA, viewport={"width": 1920, "height": 1080}, locale="zh-TW")
+    ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});Object.defineProperty(navigator,'platform',{get:()=>'Linux armv7l'})")
+    ctx.add_init_script(MOD)  # == TizenBrew Page.addScriptToEvaluateOnNewDocument
+    if dns_srv:
+        def route(r):
+            h = urlparse(r.request.url).hostname
+            return r.abort("namenotresolved") if dns_blocked(h) else r.continue_()
+        ctx.route("**/*", route)
+    T0 = time.time()
+    def on_popup(pg):
+        try: op = pg.opener().url if pg.opener() else None
+        except Exception: op = None
+        res["popups"].append({"t": round(time.time() - T0, 1), "url": pg.url, "opener": op})
+        try: pg.wait_for_load_state("commit", timeout=5000); res["popups"][-1]["final"] = pg.url
+        except Exception: pass
+    page = ctx.new_page()
+    ctx.on("page", on_popup)  # after our own tab, so only real popups count
+
+    def on_nav(fr):
+        if fr == page.main_frame:
+            res["navs"].append(fr.url)
+            h = urlparse(fr.url).hostname or ""
+            if fr.url.startswith("http") and not h.endswith(base):
+                res["foreign_main_navs"].append(fr.url)
+    page.on("framenavigated", on_nav)
+
+    # 1. home + module loaded
+    page.goto(site, wait_until="domcontentloaded", timeout=60000); time.sleep(5)
+    info = page.evaluate("()=>window.__tvgimy?{v:window.__tvgimy.version,top:window.__tvgimy.isTop,ui:!!document.getElementById('tvgimy-ui')}:null")
+    check("module_loaded_top", info and info["top"] and info["ui"], info)
+    page.screenshot(path=f"{out}/1_home.png")
+
+    # 2. focus mode navigation with arrows
+    for k in ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowDown"]:
+        page.keyboard.press(k); time.sleep(0.25)
+    f = page.evaluate("()=>{const e=window.__tvgimy.getFocus();const r=document.getElementById('tvgimy-ring');return e?{tag:e.tagName,href:e.href||'',ring:r.style.display}:null}")
+    check("focus_moves_with_arrows", f and f["ring"] == "block", f)
+    page.screenshot(path=f"{out}/2_focus.png")
+
+    # 3. Enter on a detail card -> same-site detail page, no foreign nav
+    detail_re = r"/(voddetail|detail)/\d+"
+    href = page.evaluate("""(p)=>{const re=new RegExp(p);const a=[...document.querySelectorAll('a[href]')].find(x=>re.test(x.getAttribute('href'))&&x.getBoundingClientRect().width>40);
+        if(!a) return null; a.scrollIntoView({block:'center'}); return a.href}""", detail_re)
+    # bring module focus onto it with arrows from nearest: simplest is to call moveFocus until focus==a (bounded)
+    ok = False
+    if href:
+        page.evaluate("(h)=>{const a=[...document.querySelectorAll('a[href]')].find(x=>x.href===h); window.__tvgimy._t=a;}", href)
+        for _ in range(40):
+            if page.evaluate("()=>window.__tvgimy.getFocus()===window.__tvgimy._t"):
+                ok = True; break
+            # steer toward target
+            d = page.evaluate("""()=>{const f=window.__tvgimy.getFocus(),t=window.__tvgimy._t;if(!f)return 'ArrowDown';const a=f.getBoundingClientRect(),b=t.getBoundingClientRect();
+                const dy=(b.top+b.bottom)/2-(a.top+a.bottom)/2, dx=(b.left+b.right)/2-(a.left+a.right)/2;
+                if(Math.abs(dy)>a.height/2) return dy>0?'ArrowDown':'ArrowUp'; return dx>0?'ArrowRight':'ArrowLeft'}""")
+            page.keyboard.press(d); time.sleep(0.15)
+    check("focus_reaches_card", ok, href)
+    n0 = len(res["navs"])
+    short_enter(page)
+    went = wait_nav(page, lambda u: "detail" in u)
+    time.sleep(3)
+    check("enter_opens_detail", went, page.url)
+    page.screenshot(path=f"{out}/3_detail.png")
+
+    # 4. detail -> play page (Enter on first episode link)
+    play_re = r"/(video|play)/\d+-\d+"
+    href = page.evaluate("""(p)=>{const re=new RegExp(p);const a=[...document.querySelectorAll('a[href]')].find(x=>re.test(x.getAttribute('href'))&&x.getBoundingClientRect().width>20);
+        if(!a) return null; a.scrollIntoView({block:'center'}); window.__tvgimy._t=a; return a.href}""", play_re)
+    ok = False
+    if href:
+        for _ in range(60):
+            if page.evaluate("()=>window.__tvgimy.getFocus()===window.__tvgimy._t"):
+                ok = True; break
+            d = page.evaluate("""()=>{const f=window.__tvgimy.getFocus(),t=window.__tvgimy._t;if(!f)return 'ArrowDown';const a=f.getBoundingClientRect(),b=t.getBoundingClientRect();
+                const dy=(b.top+b.bottom)/2-(a.top+a.bottom)/2, dx=(b.left+b.right)/2-(a.left+a.right)/2;
+                if(Math.abs(dy)>a.height/2) return dy>0?'ArrowDown':'ArrowUp'; return dx>0?'ArrowRight':'ArrowLeft'}""")
+            page.keyboard.press(d); time.sleep(0.15)
+    check("focus_reaches_episode", ok, href)
+    short_enter(page)
+    went = wait_nav(page, lambda u: "/video/" in u or "/play/" in u)
+    check("enter_opens_play", went, page.url)
+
+    # 5. video appears (any frame), play, auto/pseudo fullscreen
+    vid = None
+    for _ in range(50):
+        for fr in page.frames:
+            try:
+                if fr.evaluate("()=>!!document.querySelector('video')"):
+                    vid = fr; break
+            except Exception:
+                pass
+        if vid: break
+        time.sleep(0.5)
+    check("video_present", vid is not None, vid.url if vid else "")
+    page.screenshot(path=f"{out}/4_play.png")
+    if vid:
+        for _ in range(30):
+            try:
+                if vid.evaluate("()=>document.querySelector('video').readyState>=2"): break
+            except Exception: pass
+            time.sleep(0.5)
+        tvkey(page, 415)  # MediaPlay
+        s0 = vstate(page); time.sleep(8); s1 = vstate(page)
+        check("video_plays", s1 and s0 and s1["t"] > s0["t"] + 1, f"{s0} -> {s1}")
+        fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
+        if not fs:
+            page.keyboard.press("PageDown"); time.sleep(1)  # == ChannelDown
+        # geometry of the largest video in top-page coordinates
+        geo = None
+        for fr in page.frames:
+            try:
+                r = fr.evaluate("()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(!v)return null;const r=v.getBoundingClientRect();return {w:r.width,h:r.height}}")
+                if r and (not geo or r["w"] * r["h"] > geo["w"] * geo["h"]):
+                    geo = r
+            except Exception:
+                pass
+        fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
+        cover = (geo["w"] * geo["h"]) / (1920 * 1080) if geo else 0
+        check("pseudo_fullscreen", fs and cover > 0.9, f"fs={fs} video={geo} cover={cover:.2f}")
+        page.screenshot(path=f"{out}/5_fullscreen.png")
+        tA = vid.evaluate("()=>document.querySelector('video').currentTime")
+        page.keyboard.press("ArrowRight"); time.sleep(1.5)
+        tB = vid.evaluate("()=>document.querySelector('video').currentTime")
+        check("fs_right_seeks", tB > tA + 8, f"{tA:.1f}->{tB:.1f}")
+        short_enter(page); time.sleep(1)
+        paused = vid.evaluate("()=>document.querySelector('video').paused")
+        check("fs_enter_pauses", paused)
+        page.keyboard.press("Escape"); time.sleep(1)
+        fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
+        check("return_exits_fullscreen", not fs)
+
+    # 6. cursor mode smoothness (held key with TV-like repeats every 50 ms)
+    page.keyboard.press("PageUp"); time.sleep(0.4)  # == ChannelUp
+    page.evaluate("""()=>{window.__samp=[];const c=document.getElementById('tvgimy-cursor');function s(){window.__samp.push(c.style.transform);if(window.__samp.length<400)requestAnimationFrame(s)}requestAnimationFrame(s)}""")
+    x0 = page.evaluate("()=>window.__tvgimy.cursor.x")
+    page.keyboard.down("ArrowRight")
+    t = time.time()
+    while time.time() - t < 1.0:
+        page.keyboard.down("ArrowRight"); time.sleep(0.05)
+    page.keyboard.up("ArrowRight"); time.sleep(0.3)
+    x1 = page.evaluate("()=>window.__tvgimy.cursor.x")
+    samp = page.evaluate("()=>window.__samp")
+    xs = []
+    for s in samp:
+        try: xs.append(float(s.split("(")[1].split("px")[0]))
+        except Exception: pass
+    moving = [b - a for a, b in zip(xs, xs[1:]) if b != a]
+    maxstep = max(moving) if moving else 0
+    check("cursor_smooth", (x1 - x0) > 250 and len(moving) >= 30 and maxstep < 40,
+          f"moved={x1-x0:.0f}px frames_moving={len(moving)} max_step={maxstep:.1f}px")
+    page.keyboard.press("PageUp"); time.sleep(0.3)
+
+    # 7. guard: window.open blocked, no popups / foreign navigations during the whole run
+    r = page.evaluate("()=>{const w=window.open('https://example.com/');return !!w && w.document===null}")
+    time.sleep(1)
+    check("window_open_blocked", r and not res["popups"], res["popups"])
+    check("no_foreign_main_nav", not res["foreign_main_navs"], res["foreign_main_navs"])
+    res["module_log"] = page.evaluate("()=>JSON.parse(localStorage.getItem('tvgimy.log')||'[]')")
+    b.close()
+
+json.dump(res, open(f"{out}/result.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+fails = [k for k, v in res["checks"].items() if not v["ok"]]
+print("RESULT", "ALL PASS" if not fails else "FAIL: " + ", ".join(fails))

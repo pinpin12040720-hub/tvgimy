@@ -1,0 +1,714 @@
+/*
+ * tvgimy — TizenBrew site-modification module for Samsung TV (Tizen 5.5 / Chromium 69)
+ * Runs at document start in every frame (evaluateScriptOnDocumentStart).
+ *  - guard:   blocks window.open, foreign navigations from clicks, known ad scripts/iframes, full-screen ad overlays
+ *  - remote:  focus mode (spatial navigation) + smooth cursor mode (rAF), physical keys only
+ *  - player:  pseudo-fullscreen (CSS, no Fullscreen API), auto on play, seek / play-pause from remote
+ * Written in ES5 on purpose (no build step, Chromium 69 safe).
+ */
+(function () {
+  'use strict';
+  if (window.__tvgimy) return;
+  var VERSION = '0.1.0';
+  var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
+
+  // ---------------------------------------------------------------- config
+  var HOME_SITES = [
+    { name: 'Gimy 劇迷 (gimytv.biz)', url: 'https://gimytv.biz/' },
+    { name: 'Gimy AI (gimyai.tw)', url: 'https://gimyai.tw/' }
+  ];
+  // hosts never allowed to load as script/iframe, and never navigated to
+  var BLOCK_HOSTS = [
+    'mucuslotos.com', 'oceanicdreamcove.com', 'egotisticexcavateplywood.com', 'gmamwoopqacq.in',
+    'psychelobi.cyou', 'vinnyvower.cfd', 'graduateomegaremover.com', 'displayendpointstarring.com',
+    'idealistic-revenue.com', 'kykay.com', 'tripih.com', 'liasingskidi.rest', 'styledlankier.cyou',
+    'gemmierwasty.cyou', 'whorishcropped.rest', 'schavstandan.click', 'ficusdunkardflumps.cyou',
+    'invl.me', 'union.maccms.la'
+  ];
+  // first-party ad loaders (path match)
+  var BLOCK_PATHS = [/\/bottomst\.js/i];
+  var KEY = {
+    LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, RETURN: 10009, ESC: 27, BACKSPACE: 8,
+    PLAYPAUSE: 10252, PLAY: 415, PAUSE: 19, FF: 417, RW: 412, CHUP: 427, CHDOWN: 428,
+    RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406,
+    // desktop test aliases
+    PAGEUP: 33, PAGEDOWN: 34, F1: 112, F2: 113, F3: 114, F4: 115
+  };
+  var LONG_PRESS_MS = 650;
+
+  // ---------------------------------------------------------------- state / log
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem('tvgimy.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem('tvgimy.' + k, JSON.stringify(v)); } catch (e) {} }
+  };
+  var state = {
+    filter: store.get('filter', true),
+    mode: 'focus',          // 'focus' | 'cursor'
+    fs: false,
+    menu: false,
+    events: []
+  };
+  function log(type, detail) {
+    var e = { t: new Date().toTimeString().slice(0, 8), type: type, detail: String(detail || '').slice(0, 160) };
+    state.events.push(e);
+    if (state.events.length > 60) state.events.shift();
+    if (IS_TOP) { try { var all = store.get('log', []); all.push(e); store.set('log', all.slice(-60)); } catch (x) {} }
+    else { try { window.top.postMessage({ __tvgimy: 'log', e: e }, '*'); } catch (x) {} }
+  }
+
+  function hostOf(url) {
+    try { var a = document.createElement('a'); a.href = url; return (a.hostname || '').toLowerCase(); } catch (e) { return ''; }
+  }
+  function baseDomain(h) {
+    var p = (h || '').split('.');
+    return p.length <= 2 ? h : p.slice(-2).join('.');
+  }
+  function isBlockedHost(h) {
+    if (!h) return false;
+    for (var i = 0; i < BLOCK_HOSTS.length; i++) {
+      var b = BLOCK_HOSTS[i];
+      if (h === b || h.slice(-(b.length + 1)) === '.' + b) return true;
+    }
+    return false;
+  }
+  function isBlockedUrl(url) {
+    if (!url) return false;
+    if (isBlockedHost(hostOf(url))) return true;
+    for (var i = 0; i < BLOCK_PATHS.length; i++) if (BLOCK_PATHS[i].test(url)) return true;
+    return false;
+  }
+  function sameSite(url) {
+    var h = hostOf(url);
+    if (!h) return true;
+    return baseDomain(h) === baseDomain(location.hostname.toLowerCase());
+  }
+
+  // ================================================================ GUARD (all frames, document start)
+  function installGuard() {
+    // 1. window.open → blocked (also on windows reached through iframes: pristine-open bypass)
+    function fakeWin() { return { closed: false, close: function () {}, focus: function () {}, blur: function () {}, document: null, location: { href: '' }, postMessage: function () {} }; }
+    function patchOpen(w) {
+      try {
+        if (!w || w.__tvgimyOpen) return;
+        var real = w.open;
+        w.open = function (url) {
+          if (!state.filter) return real.apply(w, arguments);
+          log('popup-blocked', url); toast('已擋彈窗');
+          return fakeWin();
+        };
+        w.__tvgimyOpen = true;
+      } catch (e) {}
+    }
+    patchOpen(window);
+    try {
+      var cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+        configurable: true, enumerable: cwDesc.enumerable,
+        get: function () { var w = cwDesc.get.call(this); patchOpen(w); return w; }
+      });
+    } catch (e) {}
+    // detached / programmatic <a target=_blank> clicks (pop-under trick) never reach window listeners
+    function anchorAllowed(a) {
+      if (!state.filter) return true;
+      var href = a.href || '', tgt = (a.getAttribute('target') || '').toLowerCase();
+      var attached = document.documentElement.contains(a);
+      if (!sameSite(href) || isBlockedUrl(href) || (!attached && tgt === '_blank')) { log('anchor-blocked', href); toast('已擋跳轉 ' + hostOf(href)); return false; }
+      return true;
+    }
+    var realAClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () { if (anchorAllowed(this)) return realAClick.apply(this, arguments); };
+    var realDispatch = EventTarget.prototype.dispatchEvent;
+    EventTarget.prototype.dispatchEvent = function (ev) {
+      if (ev && ev.type === 'click' && this instanceof HTMLAnchorElement && !document.documentElement.contains(this) && !anchorAllowed(this)) return false;
+      return realDispatch.apply(this, arguments);
+    };
+
+    // 2. script / iframe insertion of blocked hosts
+    function badNode(n) {
+      if (!state.filter || !n || n.nodeType !== 1) return false;
+      var tag = n.tagName;
+      if (tag === 'SCRIPT' || tag === 'IFRAME') {
+        var src = n.src || n.getAttribute('src') || '';
+        if (src && isBlockedUrl(src)) return src;
+      }
+      return false;
+    }
+    ['appendChild', 'insertBefore'].forEach(function (fn) {
+      var orig = Node.prototype[fn];
+      Node.prototype[fn] = function (n) {
+        var bad = badNode(n);
+        if (bad) { log('insert-blocked', bad); return n; }
+        return orig.apply(this, arguments);
+      };
+    });
+    // parser-inserted scripts (yett technique)
+    try {
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) {
+            var n = added[j];
+            var bad = badNode(n);
+            if (bad) {
+              if (n.tagName === 'SCRIPT') { n.type = 'javascript/blocked'; n.addEventListener('beforescriptexecute', function (e) { e.preventDefault(); }); }
+              if (n.parentNode) n.parentNode.removeChild(n);
+              log('parse-blocked', bad);
+            }
+          }
+        }
+      }).observe(document.documentElement || document, { childList: true, subtree: true });
+    } catch (e) {}
+
+    // 3. click capture: own navigation for anchors, block foreign targets
+    window.addEventListener('click', function (ev) {
+      if (!state.filter) return;
+      if (ev.target && ev.target.closest && ev.target.closest('#tvgimy-ui')) return;
+      var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+      if (!a) return;
+      var href = a.href;
+      if (!href || /^javascript:/i.test(href) || href.charAt(href.length - 1) === '#' && a.getAttribute('href') === '#') return;
+      if (/^(mailto|tel|intent|market):/i.test(href)) { ev.preventDefault(); ev.stopImmediatePropagation(); log('scheme-blocked', href); return; }
+      if (!sameSite(href) || isBlockedUrl(href)) {
+        ev.preventDefault(); ev.stopImmediatePropagation();
+        log('nav-blocked', href); toast('已擋跳轉 ' + hostOf(href));
+        return;
+      }
+      // same-site link: navigate ourselves so hijack listeners never run
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      var target = (a.getAttribute('target') || '').toLowerCase();
+      log('nav', href);
+      if (IS_TOP || target === '_top' || target === '_blank' || target === '_parent') {
+        try { window.top.location.href = href; } catch (e) { location.href = href; }
+      } else location.href = href;
+    }, true);
+
+    // 4. overlays
+    var scanTimer = null;
+    function scheduleScan() { if (scanTimer) return; scanTimer = setTimeout(function () { scanTimer = null; scanOverlays(); }, 250); }
+    function scanOverlays() {
+      if (!state.filter || !document.body) return;
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var nodes = document.querySelectorAll('body > *, body > * > *, iframe');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (el.id === 'tvgimy-ui' || el.__tvgimyOk || el.getAttribute('data-tvgimy-fs') !== null) continue;
+        if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'LINK') continue;
+        var cs = window.getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
+        var z = parseInt(cs.zIndex, 10) || 0;
+        if (z < 1000) continue;
+        var r = el.getBoundingClientRect();
+        var area = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+        if (area < vw * vh * 0.45) continue;
+        if (el.querySelector && el.querySelector('video')) continue;
+        if (el.tagName === 'IFRAME' && sameSite(el.src || location.href) && !el.getAttribute('srcdoc')) continue;
+        el.style.setProperty('display', 'none', 'important');
+        log('overlay-hidden', el.tagName + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.split(' ')[0] : '') + ' z=' + z);
+        toast('已移除遮罩');
+      }
+      // ads often lock scrolling
+      if (document.body.style.overflow === 'hidden' && !state.fs) document.body.style.overflow = '';
+      if (document.documentElement.style.overflow === 'hidden' && !state.fs) document.documentElement.style.overflow = '';
+    }
+    function startObserver() {
+      try { new MutationObserver(scheduleScan).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] }); } catch (e) {}
+      scheduleScan();
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObserver); else startObserver();
+    window.__tvgimyScan = scanOverlays;
+  }
+
+  // ================================================================ PLAYER helpers (all frames)
+  function largestVideo(doc) {
+    var vids = (doc || document).querySelectorAll('video'), best = null, bestA = 0;
+    for (var i = 0; i < vids.length; i++) {
+      var r = vids[i].getBoundingClientRect(), a = r.width * r.height;
+      if (a > bestA) { bestA = a; best = vids[i]; }
+    }
+    return bestA >= 1 ? best : null;
+  }
+  function videoCmd(cmd, v) {
+    var vid = largestVideo();
+    if (!vid) return false;
+    try {
+      if (cmd === 'toggle') { if (vid.paused) playWhenReady(vid); else vid.pause(); }
+      else if (cmd === 'play') playWhenReady(vid);
+      else if (cmd === 'pause') vid.pause();
+      else if (cmd === 'seek') { vid.currentTime = Math.max(0, Math.min((vid.duration || 1e9) - 1, vid.currentTime + v)); }
+      else if (cmd === 'fill') { fillFrame(vid, v); }
+    } catch (e) { log('video-error', e.message); }
+    return true;
+  }
+  function playWhenReady(vid) {
+    var p = vid.play(); if (p && p.catch) p.catch(function () {});
+    if (vid.readyState < 3) {
+      var once = function () { vid.removeEventListener('canplay', once); if (vid.paused) { var q = vid.play(); if (q && q.catch) q.catch(function () {}); } };
+      vid.addEventListener('canplay', once);
+    }
+  }
+  // inside an iframe player: make its video fill the frame when top is in pseudo-fullscreen
+  function fillFrame(vid, on) {
+    var id = 'tvgimy-fill';
+    var st = document.getElementById(id);
+    if (on) {
+      if (!st) { st = document.createElement('style'); st.id = id; (document.head || document.documentElement).appendChild(st); }
+      vid.setAttribute('data-tvgimy-fs', '');
+      st.textContent = 'video[data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483600!important;background:#000!important;object-fit:contain!important}';
+    } else if (st) { st.textContent = ''; vid.removeAttribute('data-tvgimy-fs'); }
+  }
+  // frame without its own video: stretch the biggest child iframe (nested players); with video: stretch the video
+  function fillInner(on) {
+    var vid = largestVideo();
+    if (vid) { fillFrame(vid, on); return; }
+    var id = 'tvgimy-fill', st = document.getElementById(id);
+    var fr = document.querySelectorAll('iframe'), best = null, ba = 0;
+    for (var i = 0; i < fr.length; i++) { var r = fr[i].getBoundingClientRect(), a = r.width * r.height; if (a > ba) { ba = a; best = fr[i]; } }
+    if (on && best) {
+      if (!st) { st = document.createElement('style'); st.id = id; (document.head || document.documentElement).appendChild(st); }
+      best.setAttribute('data-tvgimy-fs', '');
+      st.textContent = 'iframe[data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483600!important;border:0!important;background:#000!important}';
+    } else if (!on && st) { st.textContent = ''; var m = document.querySelectorAll('[data-tvgimy-fs]'); for (var j = 0; j < m.length; j++) m[j].removeAttribute('data-tvgimy-fs'); }
+  }
+  function postToFrames(msg) {
+    var fr = document.querySelectorAll('iframe');
+    for (var i = 0; i < fr.length; i++) { try { fr[i].contentWindow.postMessage(msg, '*'); } catch (e) {} }
+  }
+
+  // ================================================================ FRAME side (non-top)
+  var seenCmd = {};
+  function installFrame() {
+    window.addEventListener('message', function (ev) {
+      var d = ev.data;
+      if (!d || d.__tvgimy !== 'cmd') return;
+      if (d.id) { if (seenCmd[d.id]) return; seenCmd[d.id] = 1; }
+      if (d.cmd === 'fill') { fillInner(d.v); postToFrames(d); return; }
+      if (videoCmd(d.cmd, d.v) === false) postToFrames(d); // relay deeper
+    });
+    // remote keys pressed while focus is inside a frame → forward to top
+    window.addEventListener('keydown', function (ev) { forwardKey('keydown', ev); }, true);
+    window.addEventListener('keyup', function (ev) { forwardKey('keyup', ev); }, true);
+    function forwardKey(type, ev) {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      try { window.top.postMessage({ __tvgimy: 'key', type: type, keyCode: ev.keyCode, repeat: ev.repeat }, '*'); } catch (e) {}
+    }
+    // tell top when playback starts (auto fullscreen)
+    window.addEventListener('playing', function (ev) {
+      if (ev.target && ev.target.tagName === 'VIDEO') { log('playing', location.hostname); try { window.top.postMessage({ __tvgimy: 'playing' }, '*'); } catch (e) {} }
+    }, true);
+    // click at point requested by top cursor
+    window.addEventListener('message', function (ev) {
+      var d = ev.data;
+      if (!d || d.__tvgimy !== 'clickAt') return;
+      var el = document.elementFromPoint(d.x, d.y);
+      if (el) simulateClick(el, d.x, d.y);
+    });
+  }
+
+  function simulateClick(el, x, y) {
+    var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+    try {
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      el.dispatchEvent(new MouseEvent('click', opts));
+    } catch (e) { try { el.click(); } catch (x) {} }
+  }
+
+  // ================================================================ TOP UI
+  var ui = {};
+  function el(tag, attrs, text) {
+    var e = document.createElement(tag);
+    for (var k in attrs) if (attrs.hasOwnProperty(k)) e.setAttribute(k, attrs[k]);
+    if (text) e.textContent = text;
+    return e;
+  }
+  var CSS = [
+    '#tvgimy-ui{position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;font-family:sans-serif}',
+    '#tvgimy-ring{position:fixed;pointer-events:none;border:4px solid #ffcc00;border-radius:8px;box-shadow:0 0 0 3px rgba(0,0,0,.6);transition:left .08s,top .08s,width .08s,height .08s;display:none;z-index:2147483646}',
+    '#tvgimy-cursor{position:fixed;left:0;top:0;width:34px;height:34px;margin:-4px 0 0 -4px;pointer-events:none;display:none;will-change:transform;z-index:2147483647}',
+    '#tvgimy-cursor svg{width:34px;height:34px;filter:drop-shadow(0 0 3px #000)}',
+    '#tvgimy-cursor.click svg{transform:scale(.8)}',
+    '#tvgimy-toast{position:fixed;right:40px;top:30px;background:rgba(20,20,20,.88);color:#fff;font-size:26px;padding:12px 22px;border-radius:10px;display:none;max-width:900px}',
+    '#tvgimy-menu{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:760px;max-height:900px;overflow:hidden;background:#141414;color:#eee;border:2px solid #444;border-radius:16px;padding:20px 0;display:none;font-size:30px}',
+    '#tvgimy-menu h2{margin:0 0 12px;padding:0 32px;font-size:28px;color:#ffcc00;font-weight:normal}',
+    '#tvgimy-menu .it{padding:14px 32px}',
+    '#tvgimy-menu .it.on{background:#ffcc00;color:#000}',
+    '#tvgimy-menu input{width:100%;font-size:28px;padding:8px;box-sizing:border-box}',
+    '#tvgimy-diag{white-space:pre-wrap;font-size:20px;line-height:1.35;padding:0 32px;max-height:620px;overflow:hidden;color:#bbb}',
+    '#tvgimy-hint{position:fixed;left:40px;bottom:30px;background:rgba(20,20,20,.8);color:#ddd;font-size:22px;padding:10px 18px;border-radius:10px;display:none}',
+    'html.tvgimy-fs,html.tvgimy-fs body{overflow:hidden!important}',
+    'html.tvgimy-fs [data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;z-index:2147483600!important;background:#000!important;transform:none!important}',
+    'html.tvgimy-fs [data-tvgimy-fs] video{width:100%!important;height:100%!important;object-fit:contain!important}'
+  ].join('\n');
+
+  function buildUI() {
+    if (document.getElementById('tvgimy-ui') || !document.body) return;
+    var st = el('style', { id: 'tvgimy-style' }); st.textContent = CSS;
+    (document.head || document.documentElement).appendChild(st);
+    var root = el('div', { id: 'tvgimy-ui' });
+    ui.ring = el('div', { id: 'tvgimy-ring' });
+    ui.cursor = el('div', { id: 'tvgimy-cursor' });
+    ui.cursor.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 2l16 9.5-7 1.6-3.8 6.6z" fill="#fff" stroke="#000" stroke-width="1.4"/></svg>';
+    ui.toast = el('div', { id: 'tvgimy-toast' });
+    ui.menu = el('div', { id: 'tvgimy-menu' });
+    ui.hint = el('div', { id: 'tvgimy-hint' });
+    root.appendChild(ui.ring); root.appendChild(ui.cursor); root.appendChild(ui.toast); root.appendChild(ui.menu); root.appendChild(ui.hint);
+    document.body.appendChild(root);
+    root.__tvgimyOk = true;
+    showHint('頻道▲ 游標/焦點　頻道▼ 全螢幕　長按 OK 選單', 4000);
+  }
+
+  var toastTimer = null;
+  function toast(msg) {
+    if (!IS_TOP) { try { window.top.postMessage({ __tvgimy: 'toast', msg: msg }, '*'); } catch (e) {} return; }
+    if (!ui.toast) return;
+    ui.toast.textContent = msg; ui.toast.style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { ui.toast.style.display = 'none'; }, 1800);
+  }
+  var hintTimer = null;
+  function showHint(msg, ms) {
+    if (!ui.hint) return;
+    ui.hint.textContent = msg; ui.hint.style.display = 'block';
+    clearTimeout(hintTimer); hintTimer = setTimeout(function () { ui.hint.style.display = 'none'; }, ms || 2500);
+  }
+
+  // ---------------------------------------------------------------- focus mode (spatial navigation)
+  var focusEl = null;
+  var FOCUSABLE = 'a[href],button,input,select,textarea,[role="button"],[onclick],[tabindex]:not([tabindex="-1"]),video,iframe,summary,label[for]';
+  function visibleRect(e) {
+    var r = e.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return null;
+    if (r.bottom < -2000 || r.top > window.innerHeight + 4000) return null;
+    var cs = window.getComputedStyle(e);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) return null;
+    return r;
+  }
+  function candidates() {
+    var list = document.querySelectorAll(FOCUSABLE), out = [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.closest('#tvgimy-ui')) continue;
+      // skip children of a focusable anchor (use the anchor)
+      var p = e.parentElement && e.parentElement.closest ? e.parentElement.closest('a[href]') : null;
+      if (p && p !== e) continue;
+      var r = visibleRect(e);
+      if (r) out.push({ e: e, r: r });
+    }
+    return out;
+  }
+  function centerOf(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+  function moveFocus(dir) {
+    var list = candidates();
+    if (!list.length) return;
+    if (!focusEl || !document.contains(focusEl) || !visibleRect(focusEl)) {
+      // pick the first element inside the viewport
+      var best = null, bd = 1e12;
+      for (var i = 0; i < list.length; i++) {
+        var r0 = list[i].r; if (r0.top < 0 || r0.top > window.innerHeight) continue;
+        var d0 = r0.top * 4 + r0.left;
+        if (d0 < bd) { bd = d0; best = list[i].e; }
+      }
+      setFocus(best || list[0].e); return;
+    }
+    var cur = focusEl.getBoundingClientRect(), c = centerOf(cur), bestE = null, bestS = 1e12;
+    for (var j = 0; j < list.length; j++) {
+      var e = list[j].e; if (e === focusEl) continue;
+      var r = list[j].r, k = centerOf(r), dx = k.x - c.x, dy = k.y - c.y, main, cross;
+      if (dir === 'L') { if (r.right > cur.left + 4 && k.x >= c.x) continue; main = cur.left - r.right; cross = dy; }
+      else if (dir === 'R') { if (r.left < cur.right - 4 && k.x <= c.x) continue; main = r.left - cur.right; cross = dy; }
+      else if (dir === 'U') { if (r.bottom > cur.top + 4 && k.y >= c.y) continue; main = cur.top - r.bottom; cross = dx; }
+      else { if (r.top < cur.bottom - 4 && k.y <= c.y) continue; main = r.top - cur.bottom; cross = dx; }
+      main = Math.max(0, main);
+      var overlap = (dir === 'L' || dir === 'R') ? (Math.min(r.bottom, cur.bottom) - Math.max(r.top, cur.top)) : (Math.min(r.right, cur.right) - Math.max(r.left, cur.left));
+      var s = main + Math.abs(cross) * (overlap > 0 ? 0.3 : 2.5);
+      if (s < bestS) { bestS = s; bestE = e; }
+    }
+    if (bestE) setFocus(bestE);
+    else if (dir === 'U' || dir === 'D') window.scrollBy(0, dir === 'U' ? -window.innerHeight * 0.6 : window.innerHeight * 0.6);
+  }
+  function setFocus(e) {
+    focusEl = e;
+    if (!e) { ui.ring.style.display = 'none'; return; }
+    var r = e.getBoundingClientRect();
+    if (r.top < 80 || r.bottom > window.innerHeight - 80) {
+      try { e.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (x) { e.scrollIntoView(); }
+    }
+    drawRing();
+  }
+  function drawRing() {
+    if (!focusEl || state.mode !== 'focus' || state.fs || state.menu) { if (ui.ring) ui.ring.style.display = 'none'; return; }
+    var r = focusEl.getBoundingClientRect();
+    var s = ui.ring.style;
+    s.display = 'block'; s.left = (r.left - 6) + 'px'; s.top = (r.top - 6) + 'px'; s.width = (r.width + 4) + 'px'; s.height = (r.height + 4) + 'px';
+  }
+  window.addEventListener('scroll', function () { if (ui.ring) drawRing(); }, true);
+  window.addEventListener('resize', function () { if (ui.ring) drawRing(); });
+
+  function activate(e, x, y) {
+    if (!e) return;
+    if (e.tagName === 'IFRAME') {
+      var r = e.getBoundingClientRect();
+      var fx = (x === undefined ? r.width / 2 : x - r.left), fy = (y === undefined ? r.height / 2 : y - r.top);
+      try { e.contentWindow.postMessage({ __tvgimy: 'clickAt', x: fx, y: fy }, '*'); } catch (err) {}
+      return;
+    }
+    if (e.tagName === 'VIDEO') { videoCmd('toggle'); return; }
+    if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT') { try { e.focus(); } catch (err) {} return; }
+    var rr = e.getBoundingClientRect();
+    simulateClick(e, x === undefined ? rr.left + rr.width / 2 : x, y === undefined ? rr.top + rr.height / 2 : y);
+  }
+
+  // ---------------------------------------------------------------- cursor mode (smooth, rAF)
+  var cur = { x: 960, y: 540, vx: 0, vy: 0, dirs: {}, since: 0, raf: 0, lastKey: 0 };
+  function cursorShow(on) {
+    ui.cursor.style.display = on ? 'block' : 'none';
+    if (on) { cursorPaint(); }
+  }
+  function cursorPaint() { ui.cursor.style.transform = 'translate3d(' + Math.round(cur.x) + 'px,' + Math.round(cur.y) + 'px,0)'; }
+  function cursorDir(d, on) {
+    if (on) { if (!cur.dirs[d]) { cur.dirs[d] = Date.now(); } cur.lastKey = Date.now(); }
+    else delete cur.dirs[d];
+    if (!cur.raf && Object.keys(cur.dirs).length) { cur.lastT = 0; cur.raf = requestAnimationFrame(cursorTick); }
+  }
+  function cursorTick(t) {
+    cur.raf = 0;
+    var now = Date.now();
+    // safety: if no keydown repeat for 400ms the key was released without keyup
+    if (now - cur.lastKey > 400) cur.dirs = {};
+    var keys = Object.keys(cur.dirs);
+    if (!keys.length) return;
+    var dt = cur.lastT ? Math.min(50, t - cur.lastT) : 16; cur.lastT = t;
+    var held = now - Math.min.apply(null, keys.map(function (k) { return cur.dirs[k]; }));
+    // px per second: 260 → 1500 over 1.2 s (ease-in)
+    var f = Math.min(1, held / 1200), speed = 260 + (1500 - 260) * f * f;
+    var step = speed * dt / 1000, vw = window.innerWidth, vh = window.innerHeight;
+    if (cur.dirs.L) cur.x -= step;
+    if (cur.dirs.R) cur.x += step;
+    if (cur.dirs.U) cur.y -= step;
+    if (cur.dirs.D) cur.y += step;
+    // edge scroll
+    if (cur.y < 40 && cur.dirs.U) window.scrollBy(0, -step * 1.5);
+    if (cur.y > vh - 40 && cur.dirs.D) window.scrollBy(0, step * 1.5);
+    cur.x = Math.max(0, Math.min(vw - 4, cur.x)); cur.y = Math.max(0, Math.min(vh - 4, cur.y));
+    cursorPaint();
+    cur.raf = requestAnimationFrame(cursorTick);
+  }
+  function cursorClick() {
+    ui.cursor.className = 'click'; setTimeout(function () { ui.cursor.className = ''; }, 120);
+    ui.cursor.style.display = 'none';
+    var e = document.elementFromPoint(cur.x + 2, cur.y + 2);
+    ui.cursor.style.display = 'block';
+    if (!e) return;
+    var target = e.closest ? (e.closest(FOCUSABLE) || e) : e;
+    activate(target, cur.x + 2, cur.y + 2);
+  }
+  function setMode(m) {
+    state.mode = m;
+    cursorShow(m === 'cursor');
+    drawRing();
+    toast(m === 'cursor' ? '游標模式（方向鍵移動、OK 點擊）' : '焦點模式（方向鍵跳選項）');
+  }
+
+  // ---------------------------------------------------------------- pseudo fullscreen
+  var fsEl = null;
+  function findPlayer() {
+    var sels = ['#zanpiancms_player', '#player-frame', '.MacPlayer', '#playleft', '.player-box', '.player'];
+    var v = largestVideo();
+    if (v) {
+      // fullscreen the player container that holds the video (keeps site controls) — fallback to the video itself
+      for (var i = 0; i < sels.length; i++) { var c = document.querySelector(sels[i]); if (c && c.contains(v)) return c; }
+      return v;
+    }
+    for (var j = 0; j < sels.length; j++) { var c2 = document.querySelector(sels[j]); if (c2 && visibleRect(c2)) return c2; }
+    // largest iframe
+    var fr = document.querySelectorAll('iframe'), best = null, ba = 0;
+    for (var k = 0; k < fr.length; k++) { var r = fr[k].getBoundingClientRect(), a = r.width * r.height; if (a > ba) { ba = a; best = fr[k]; } }
+    return ba > 200 * 120 ? best : null;
+  }
+  function setFs(on) {
+    if (on === state.fs) return;
+    if (on) {
+      fsEl = findPlayer();
+      if (!fsEl) { toast('找不到播放器'); return; }
+      fsEl.setAttribute('data-tvgimy-fs', '');
+      // inner iframe (if any) fills the container
+      var inner = null;
+      if (fsEl.tagName !== 'IFRAME') {
+        var ifs = fsEl.querySelectorAll('iframe'), ia = 0;
+        for (var q = 0; q < ifs.length; q++) { var rq = ifs[q].getBoundingClientRect(), aq = rq.width * rq.height; if (aq > ia) { ia = aq; inner = ifs[q]; } }
+      }
+      if (inner) inner.setAttribute('data-tvgimy-fs', '');
+      document.documentElement.classList.add('tvgimy-fs');
+      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true });
+      state.fs = true;
+      showHint('全螢幕：OK 播放/暫停　◀ ▶ 快退/快轉　返回 離開', 3000);
+    } else {
+      document.documentElement.classList.remove('tvgimy-fs');
+      var marked = document.querySelectorAll('[data-tvgimy-fs]');
+      for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('data-tvgimy-fs');
+      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: false });
+      state.fs = false;
+      if (focusEl) setFocus(focusEl);
+    }
+    drawRing();
+    log('fullscreen', on ? 'on' : 'off');
+  }
+  var cmdSeq = 0;
+  function video(cmd, v) { if (!videoCmd(cmd, v)) postToFrames({ __tvgimy: 'cmd', cmd: cmd, v: v, id: Date.now() + '-' + (++cmdSeq) }); }
+
+  // ---------------------------------------------------------------- menu
+  var menuItems = [], menuIdx = 0, menuView = 'main';
+  function openMenu(view) {
+    state.menu = true; menuView = view || 'main'; menuIdx = 0;
+    renderMenu(); ui.menu.style.display = 'block'; drawRing();
+  }
+  function closeMenu() { state.menu = false; ui.menu.style.display = 'none'; drawRing(); }
+  function renderMenu() {
+    ui.menu.innerHTML = '';
+    if (menuView === 'diag') {
+      var h = el('h2', {}, '診斷紀錄（返回鍵關閉）'); ui.menu.appendChild(h);
+      var d = el('div', { id: 'tvgimy-diag' });
+      var lines = store.get('log', []).slice(-28).reverse().map(function (e) { return e.t + '  ' + e.type + '  ' + e.detail; });
+      d.textContent = 'tvgimy ' + VERSION + '  ' + location.href + '\n\n' + (lines.join('\n') || '（無）');
+      ui.menu.appendChild(d); menuItems = []; return;
+    }
+    if (menuView === 'url') {
+      ui.menu.appendChild(el('h2', {}, '輸入網址後按 OK'));
+      var wrap = el('div', { 'class': 'it' });
+      var inp = el('input', { type: 'url', id: 'tvgimy-url', value: 'https://' });
+      wrap.appendChild(inp); ui.menu.appendChild(wrap);
+      menuItems = [{ label: '前往', act: function () { var v = inp.value.trim(); if (!/^https?:\/\//i.test(v)) v = 'https://' + v; if (/^https?:\/\/[^\s]+$/i.test(v)) { pushRecent(v); location.href = v; } } }];
+      var go = el('div', { 'class': 'it on' }, '前往'); ui.menu.appendChild(go);
+      setTimeout(function () { try { inp.focus(); } catch (e) {} }, 50);
+      return;
+    }
+    ui.menu.appendChild(el('h2', {}, 'tvgimy 選單'));
+    menuItems = [];
+    HOME_SITES.forEach(function (s) { menuItems.push({ label: '前往 ' + s.name, act: function () { location.href = s.url; } }); });
+    store.get('recent', []).slice(0, 3).forEach(function (u) { menuItems.push({ label: '最近：' + u.replace(/^https?:\/\//, '').slice(0, 40), act: function () { location.href = u; } }); });
+    menuItems.push({ label: '輸入網址…', act: function () { openMenu('url'); } });
+    menuItems.push({ label: '上一頁', act: function () { closeMenu(); history.back(); } });
+    menuItems.push({ label: '重新整理', act: function () { location.reload(); } });
+    menuItems.push({ label: (state.mode === 'cursor' ? '切到焦點模式' : '切到游標模式') + '（頻道▲）', act: function () { closeMenu(); setMode(state.mode === 'cursor' ? 'focus' : 'cursor'); } });
+    menuItems.push({ label: '全螢幕（頻道▼）', act: function () { closeMenu(); setFs(true); } });
+    menuItems.push({ label: '廣告過濾：' + (state.filter ? '開（按 OK 關閉並重載）' : '關（按 OK 開啟並重載）'), act: function () { state.filter = !state.filter; store.set('filter', state.filter); location.reload(); } });
+    menuItems.push({ label: '診斷紀錄', act: function () { openMenu('diag'); } });
+    menuItems.push({ label: '關閉選單', act: closeMenu });
+    menuItems.forEach(function (it, i) { var d = el('div', { 'class': 'it' + (i === menuIdx ? ' on' : '') }, it.label); ui.menu.appendChild(d); });
+  }
+  function menuKey(k) {
+    if (menuView === 'url') {
+      if (k === KEY.ENTER) { menuItems[0].act(); return true; }
+      if (k === KEY.RETURN || k === KEY.ESC) { openMenu('main'); return true; }
+      return false; // let typing through
+    }
+    if (k === KEY.UP) menuIdx = (menuIdx + menuItems.length - 1) % Math.max(1, menuItems.length);
+    else if (k === KEY.DOWN) menuIdx = (menuIdx + 1) % Math.max(1, menuItems.length);
+    else if (k === KEY.ENTER) { if (menuItems[menuIdx]) menuItems[menuIdx].act(); return true; }
+    else if (k === KEY.RETURN || k === KEY.ESC || k === KEY.BACKSPACE) { if (menuView !== 'main') openMenu('main'); else closeMenu(); return true; }
+    else return true;
+    var its = ui.menu.querySelectorAll('.it');
+    for (var i = 0; i < its.length; i++) its[i].className = 'it' + (i === menuIdx ? ' on' : '');
+    return true;
+  }
+  function pushRecent(u) { var r = store.get('recent', []).filter(function (x) { return x !== u; }); r.unshift(u); store.set('recent', r.slice(0, 8)); }
+
+  // ---------------------------------------------------------------- key handling (top)
+  var enterDown = 0, enterLong = false, enterTimer = null;
+  function isTyping() { var a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable) && !(a.closest && a.closest('#tvgimy-ui') && menuView !== 'url'); }
+
+  function onKey(type, k, repeat, ev) {
+    var handled = true;
+    if (type === 'keyup') {
+      if (k === KEY.LEFT) cursorDir('L', false); else if (k === KEY.RIGHT) cursorDir('R', false);
+      else if (k === KEY.UP) cursorDir('U', false); else if (k === KEY.DOWN) cursorDir('D', false);
+      if (k === KEY.ENTER && enterDown) {
+        clearTimeout(enterTimer); enterDown = 0;
+        if (!enterLong && !state.menu) shortEnter();
+        enterLong = false;
+        return true;
+      }
+      return state.mode === 'cursor' && k >= 37 && k <= 40;
+    }
+    // keydown
+    if (state.menu) { if (k === KEY.ENTER) { if (!repeat && !enterDown) { /* menu enter acts immediately */ } } return menuKey(k); }
+    if (isTyping()) {
+      if (k === KEY.RETURN || k === KEY.ESC) { document.activeElement.blur(); return true; }
+      return false;
+    }
+    switch (k) {
+      case KEY.ENTER:
+        if (repeat || enterDown) return true;
+        enterDown = Date.now(); enterLong = false;
+        enterTimer = setTimeout(function () { enterLong = true; openMenu('main'); }, LONG_PRESS_MS);
+        return true;
+      case KEY.CHUP: case KEY.GREEN: case KEY.F2: case KEY.PAGEUP:
+        if (!repeat) setMode(state.mode === 'cursor' ? 'focus' : 'cursor'); return true;
+      case KEY.CHDOWN: case KEY.YELLOW: case KEY.F3: case KEY.PAGEDOWN:
+        if (!repeat) setFs(!state.fs); return true;
+      case KEY.RED: case KEY.F1: if (!repeat) openMenu('main'); return true;
+      case KEY.BLUE: case KEY.F4: if (!repeat) openMenu('diag'); return true;
+      case KEY.PLAYPAUSE: video('toggle'); return true;
+      case KEY.PLAY: video('play'); return true;
+      case KEY.PAUSE: video('pause'); return true;
+      case KEY.FF: video('seek', 30); toast('快轉 30 秒'); return true;
+      case KEY.RW: video('seek', -10); toast('倒退 10 秒'); return true;
+      case KEY.RETURN: case KEY.ESC:
+        if (state.fs) { setFs(false); return true; }
+        if (state.mode === 'cursor') { setMode('focus'); return true; }
+        if (history.length > 1) { history.back(); return true; }
+        return false;
+    }
+    if (k >= 37 && k <= 40) {
+      var d = k === KEY.LEFT ? 'L' : k === KEY.RIGHT ? 'R' : k === KEY.UP ? 'U' : 'D';
+      if (state.fs) {
+        if (d === 'L') { video('seek', -10); toast('◀ 10 秒'); }
+        else if (d === 'R') { video('seek', 10); toast('10 秒 ▶'); }
+        return true;
+      }
+      if (state.mode === 'cursor') { cursorDir(d, true); return true; }
+      moveFocus(d); return true;
+    }
+    handled = false;
+    return handled;
+  }
+  function shortEnter() {
+    if (state.fs) { video('toggle'); return; }
+    if (state.mode === 'cursor') { cursorClick(); return; }
+    if (!focusEl) { moveFocus('D'); return; }
+    activate(focusEl);
+  }
+
+  function installTop() {
+    window.addEventListener('keydown', function (ev) {
+      if (onKey('keydown', ev.keyCode, ev.repeat, ev)) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    }, true);
+    window.addEventListener('keyup', function (ev) {
+      if (onKey('keyup', ev.keyCode, false, ev)) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+    }, true);
+    window.addEventListener('message', function (ev) {
+      var d = ev.data;
+      if (!d || !d.__tvgimy) return;
+      if (d.__tvgimy === 'key') { window.focus(); onKey(d.type, d.keyCode, d.repeat); }
+      else if (d.__tvgimy === 'toast') toast(d.msg);
+      else if (d.__tvgimy === 'log') { var all = store.get('log', []); all.push(d.e); store.set('log', all.slice(-60)); }
+      else if (d.__tvgimy === 'playing') { log('playing-recv', ''); autoFs(); }
+    });
+    window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') autoFs(); }, true);
+    function ready() {
+      buildUI();
+      // keep focus in top document so remote keys reach us
+      setInterval(function () { var a = document.activeElement; if (a && a.tagName === 'IFRAME' && !state.menu) { try { a.blur(); window.focus(); } catch (e) {} } }, 700);
+      pushRecent(location.href.split('#')[0]);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
+  }
+  var autoFsDone = false;
+  function autoFs() { if (autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
+
+  // ---------------------------------------------------------------- boot
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, log: function () { return state.events.slice(); }, isTop: IS_TOP };
+  installGuard();
+  if (IS_TOP) installTop(); else installFrame();
+  log('loaded', VERSION + ' ' + location.hostname + (IS_TOP ? ' top' : ' frame'));
+})();

@@ -10,7 +10,8 @@
 (function () {
   if (window.__tvgimyLoader) return;
   window.__tvgimyLoader = true;
-  var SRC = 'https://raw.githubusercontent.com/pinpin12040720-hub/tvgimy/main/dist/tvgimy.js';
+  // per-minute query: the TV's browser cache ignores cache-control overrides, so bust it ourselves
+  var SRC = 'https://raw.githubusercontent.com/pinpin12040720-hub/tvgimy/main/dist/tvgimy.js?m=' + Math.floor(Date.now() / 60000);
   var isTop = false; try { isTop = window.top === window; } catch (e) {}
   function ok(t) { return t && t.indexOf('__tvgimy') > 0; }
   function save(t) { try { localStorage.setItem('tvgimy.code', t); } catch (e) {} }

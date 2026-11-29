@@ -774,7 +774,7 @@
     }
     if (osd.row === 'bar') {
       if (d === 'L' || d === 'R') seekBy(d === 'L' ? -1 : 1, repeat);
-      else if (d === 'D' && !repeat) showOsd('btn');
+      else if (d === 'D' && !repeat) { osd.idx = 1; showOsd('btn'); }
       else showOsd();
       return true;
     }

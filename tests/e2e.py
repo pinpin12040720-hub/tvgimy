@@ -310,6 +310,23 @@ with sync_playwright() as p:
         page.keyboard.press("Escape"); time.sleep(1)
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
         check("return_exits_fullscreen", not fs)
+        # 下一集 from the fullscreen control bar: next page opens and comes back in fullscreen
+        nxt = page.evaluate("()=>window.__tvgimy.epLink(1)")
+        if nxt:
+            page.keyboard.press("PageDown"); time.sleep(1)
+            page.keyboard.press("ArrowDown"); time.sleep(0.2)
+            for _ in range(4): page.keyboard.press("ArrowRight")
+            time.sleep(0.2); short_enter(page)
+            went = wait_nav(page, lambda u: u.split("#")[0] == nxt.split("#")[0], 25)
+            refs = False
+            for _ in range(30):
+                time.sleep(1)
+                try:
+                    if page.evaluate("()=>window.__tvgimy&&window.__tvgimy.state.fs"): refs = True; break
+                except Exception: pass
+            check("next_episode_keeps_fs", went and refs, f"went={went} fs={refs} url={page.url}")
+            try: page.evaluate("()=>window.__tvgimy.setFs(false)")
+            except Exception: pass
         # favorites: add this play page, then it shows in the list
         play_url = page.url
         opened = bar_open(page)

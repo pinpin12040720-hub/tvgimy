@@ -95,6 +95,12 @@ js("(function(){var t=window.__tvgimy;if(!t)return 0;localStorage.setItem('tvgim
 print("start", js(ST))
 js(f"location.href='{PLAY}'")
 time.sleep(15)
+# clean start on THIS site (localStorage is per site); keep the viewer's own rate/mode to restore later
+USER = js("({rate:localStorage.getItem('tvgimy.rate'),mode:localStorage.getItem('tvgimy.mode')})")
+print("user prefs", USER, flush=True)
+js("(function(){var t=window.__tvgimy;localStorage.setItem('tvgimy.fsNext','0');localStorage.setItem('tvgimy.rate','1');if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
+jsall("(function(){var v=document.querySelector('video');if(!v)return 0;v.playbackRate=1;return 1})()")
+time.sleep(1)
 s = js(ST)
 check("play_page_loaded", s.get("mod") and ("/video/" in s.get("url", "") or "/play/" in s.get("url", "")), s)
 jsall(SPY)
@@ -230,10 +236,11 @@ key("KEY_RETURN"); time.sleep(1.5)
 nx = js("window.__tvgimy.epLink(1)")
 if isinstance(nx, str):
     jsall(VSET % "v.duration-6"); time.sleep(4)
-    cd = js("window.__tvgimy.nextCd()")
-    check("end_shows_next_countdown", cd is True, js(ST))
     u0 = js("location.href")
-    key("KEY_RETURN"); time.sleep(0.8)
+    cd = js("window.__tvgimy.nextCd()")
+    if cd is True: key("KEY_RETURN")
+    check("end_shows_next_countdown", cd is True, cd)
+    time.sleep(0.5)
     check("return_cancels_countdown", js("window.__tvgimy.nextCd()") is False and js("location.href") == u0 and js("window.__tvgimy.state.fs"), js(ST))
     jsall(VSET % "v.duration/2"); time.sleep(3)
     nx = js("window.__tvgimy.epLink(1)"); u0 = js("location.href")
@@ -249,6 +256,8 @@ if isinstance(nx, str):
 else:
     print("SKIP countdown (no next link)", nx, flush=True)
 js("(function(){var t=window.__tvgimy;if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
+if isinstance(USER, dict):  # give the viewer back their own speed / cursor preference
+    js("(function(u){if(u.rate!==null)localStorage.setItem('tvgimy.rate',u.rate);if(u.mode!==null)localStorage.setItem('tvgimy.mode',u.mode);return 1})(%s)" % json.dumps(USER))
 
 fails = [k for k, v in res.items() if not v]
 print("RESULT", "ALL PASS" if not fails else "FAIL: " + ", ".join(fails))

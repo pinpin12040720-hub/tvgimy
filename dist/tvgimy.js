@@ -468,11 +468,11 @@
   }
 
   var toastTimer = null;
-  function toast(msg) {
+  function toast(msg, ms) {
     if (!IS_TOP) { try { window.top.postMessage({ __tvgimy: 'toast', msg: msg }, '*'); } catch (e) {} return; }
     if (!ui.toast) return;
     ui.toast.textContent = msg; ui.toast.style.display = 'block';
-    clearTimeout(toastTimer); toastTimer = setTimeout(function () { ui.toast.style.display = 'none'; }, 1800);
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { ui.toast.style.display = 'none'; }, ms || 1800);
   }
   var hintTimer = null;
   function showHint(msg, ms) {
@@ -723,7 +723,13 @@
   // ---- watch history: remember where each play page was left, resume there next time
   var HIST_MAX = 20, histSaved = 0, resumed = false;
   function pageUrl() { return location.href.split('#')[0]; }
-  function pageTitle() { return (document.title || '').replace(/\s*[|｜-]\s*Gimy.*$/i, '').replace(/\s*線上看.*$/, '').trim(); }
+  // 「兩京十五日線上看2 - Gimy」→「兩京十五日 第2集」、「謊言2026 第02集 線上看」→「謊言2026 第02集」
+  function pageTitle() {
+    var t = (document.title || '').replace(/\s*[|｜-]\s*Gimy.*$/i, '');
+    var m = t.match(/^(.*?)\s*線上看\s*(\d+)?/);
+    if (m) t = m[1] + (m[2] ? ' 第' + parseInt(m[2], 10) + '集' : '');
+    return t.replace(/\s+/g, ' ').trim();
+  }
   // one row per show (Netflix-style): /video/106954-2.html and /play/926119-1-2.html → the show id
   function seriesKey(u) { var m = String(u).match(/^https?:\/\/([^\/]+)\/(?:video|play|vod)\/(\d+)/); return m ? m[1] + ':' + m[2] : u; }
   function histShows() { var seen = {}; return store.get('hist', []).filter(function (h) { var k = seriesKey(h.u); if (seen[k]) return false; seen[k] = 1; return true; }); }
@@ -749,18 +755,19 @@
     if (!h || h.done || h.p < 30 || h.p > s.d - 90 || s.t > h.p - 10) return;
     video('seekTo', h.p);
     vs.t = h.p; vs.at = Date.now();
-    toast('接續上次進度 ' + fmtT(h.p) + '（◀ 可快退）');
+    toast('▶ 接續上次進度 ' + fmtT(h.p) + '　（◀ 可快退回頭）', 5000);
     log('resume', h.p + '/' + s.d);
   }
   function histLabel(h) {
     var s2 = h.t || h.u.replace(/^https?:\/\//, ''); if (s2.length > 30) s2 = s2.slice(0, 30) + '…';
     return s2 + '　' + (h.done ? (h.nx ? '看完 → 下一集' : '看完') : fmtT(h.p) + ' / ' + fmtT(h.d) + '（' + Math.round(h.p / h.d * 100) + '%）');
   }
+  function histChip(h) { var s2 = h.t || ''; if (s2.length > 14) s2 = s2.slice(0, 14) + '…'; return s2 + ' · ' + (h.done ? '下一集' : fmtT(h.p)); }
   // end of an episode: Netflix-style countdown to the next one (OK = now, 返回 = cancel)
   var nextCd = null, cdDismissed = false;
   function startNextCd() {
     if (nextCd || cdDismissed || !epLink(1)) return;
-    var n = 8, box = document.createElement('div');
+    var n = 10, box = document.createElement('div');
     box.id = 'tvgimy-next';
     box.style.cssText = 'position:fixed;right:60px;bottom:120px;z-index:2147483647;background:rgba(20,20,20,.92);color:#fff;font:28px/1.5 sans-serif;padding:22px 30px;border-radius:10px;border:2px solid #e50914;box-shadow:0 6px 30px rgba(0,0,0,.6)';
     document.body.appendChild(box);
@@ -789,7 +796,7 @@
     if (!ui.osd) return;
     var t = Math.min(curT(), vs.d || 1e9), pct = vs.d ? Math.max(0, Math.min(100, t / vs.d * 100)) : 0;
     ui.osd.className = 'tg-row-' + osd.row;
-    ui.osd.querySelector('.tg-o-title').textContent = (document.title || '').replace(/\s*[|｜-]\s*Gimy.*$/i, '');
+    ui.osd.querySelector('.tg-o-title').textContent = pageTitle();
     ui.osd.querySelector('.tg-o-fill').style.width = pct + '%';
     ui.osd.querySelector('.tg-o-knob').style.left = pct + '%';
     ui.osd.querySelector('.tg-o-time').textContent = fmtT(t) + ' / ' + (vs.d ? fmtT(vs.d) : '--:--');
@@ -1068,7 +1075,7 @@
     // bookmarks bar
     var r2 = { el: el('div', { 'class': 'tg-row tg-bm' }), cells: [] };
     HOME_SITES.forEach(function (s2) { cell(r2, 'tg-chip', '◆ ' + s2.name, function () { closeBar(); nav(s2.url); }); });
-    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip', '▶ ' + histLabel(h), function () { closeBar(); histGo(h); }); });
+    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip', '▶ ' + histChip(h), function () { closeBar(); histGo(h); }); });
     store.get('fav', []).slice(0, 12).forEach(function (f) { cell(r2, 'tg-chip', '★ ' + short(f), function () { closeBar(); nav(f.u); }); });
     r2.el.appendChild(el('div', { 'class': 'tg-hint' }, '返回 關閉　長按 OK 也能叫出'));
     [r0, r1, r2].forEach(function (r) { c.appendChild(r.el); bar.rows.push(r); });

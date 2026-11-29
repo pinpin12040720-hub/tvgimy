@@ -377,18 +377,21 @@ with sync_playwright() as p:
             page.reload(wait_until="domcontentloaded"); time.sleep(3)
             tvkey(page, 415); t2 = 0
             for _ in range(25):
-                time.sleep(1)
+                time.sleep(0.5)
                 vf = vframe()
                 try: t2 = vf.evaluate("()=>document.querySelector('video').currentTime") if vf else 0
                 except Exception: t2 = 0
                 if t2 > 280: break
+            page.screenshot(path=f"{out}/6a_resume_toast.png")
             hist = page.evaluate("()=>window.__tvgimy.hist()")
             check("resume_from_history", t2 > 280, {"t": t2, "hist": hist[:2]})
             check("history_recorded", any(h["u"] == hu and h["p"] >= 290 for h in hist), hist[:2])
+            bar_open(page); time.sleep(0.5); page.screenshot(path=f"{out}/6c_bar_continue.png"); page.keyboard.press("Escape"); time.sleep(0.4)
             open_menu(page)
             labels = page.evaluate("()=>window.__tvgimy.menuLabels()")
             ok = menu_pick(page, "繼續觀看"); time.sleep(0.3)
             lab2 = page.evaluate("()=>window.__tvgimy.menuLabels()")
+            page.screenshot(path=f"{out}/6b_continue_menu.png")
             check("continue_watching_menu", ok and any(x.startswith("▶ ") and ("5:0" in x or "4:5" in x) for x in lab2), lab2[:3])
             page.keyboard.press("Escape"); time.sleep(0.2); page.keyboard.press("Escape"); time.sleep(0.3)
             # end of episode: countdown → 返回 cancels; second time it rolls on to the next episode

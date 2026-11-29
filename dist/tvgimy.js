@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   if (window.__tvgimy) return;
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -28,7 +28,7 @@
   // first-party ad loaders (path match)
   var BLOCK_PATHS = [/\/bottomst\.js/i];
   var KEY = {
-    LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, RETURN: 10009, ESC: 27, BACKSPACE: 8,
+    LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, RETURN: 10009, ESC: 27, BACKSPACE: 8, IME_DONE: 65376, IME_CANCEL: 65385,
     PLAYPAUSE: 10252, PLAY: 415, PAUSE: 19, FF: 417, RW: 412, CHUP: 427, CHDOWN: 428,
     RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406,
     // desktop test aliases
@@ -237,6 +237,7 @@
       else if (cmd === 'pause') vid.pause();
       else if (cmd === 'seek') { vid.currentTime = Math.max(0, Math.min((vid.duration || 1e9) - 1, vid.currentTime + v)); }
       else if (cmd === 'fill') { fillFrame(vid, v); }
+      else if (cmd === 'rate') { vid.playbackRate = v; vid.defaultPlaybackRate = v; }
     } catch (e) { log('video-error', e.message); }
     return true;
   }
@@ -299,14 +300,28 @@
     // click at point requested by top cursor
     window.addEventListener('message', function (ev) {
       var d = ev.data;
-      if (!d || d.__tvgimy !== 'clickAt') return;
-      var el = document.elementFromPoint(d.x, d.y);
-      if (el) simulateClick(el, d.x, d.y);
+      if (!d || (d.__tvgimy !== 'clickAt' && d.__tvgimy !== 'moveAt')) return;
+      pointAt(d.__tvgimy === 'clickAt', document.elementFromPoint(d.x, d.y), d.x, d.y);
     });
   }
 
+  // deliver a hover/click at (x,y) of this document; descend into iframes
+  function pointAt(click, el, x, y) {
+    if (!el) return;
+    if (el.tagName === 'IFRAME') {
+      var r = el.getBoundingClientRect();
+      try { el.contentWindow.postMessage({ __tvgimy: click ? 'clickAt' : 'moveAt', x: x - r.left, y: y - r.top }, '*'); } catch (e) {}
+      return;
+    }
+    if (click) simulateClick(el, x, y); else hover(el, x, y);
+  }
+  function hover(el, x, y) {
+    var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y };
+    try { el.dispatchEvent(new MouseEvent('mouseover', opts)); el.dispatchEvent(new MouseEvent('mousemove', opts)); } catch (e) {}
+  }
   function simulateClick(el, x, y) {
     var opts = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 };
+    hover(el, x, y);
     try {
       el.dispatchEvent(new MouseEvent('mousedown', opts));
       el.dispatchEvent(new MouseEvent('mouseup', opts));
@@ -331,7 +346,23 @@
     '#tvgimy-toast{position:fixed;right:40px;top:30px;background:rgba(20,20,20,.88);color:#fff;font-size:26px;padding:12px 22px;border-radius:10px;display:none;max-width:900px}',
     '#tvgimy-menu{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:760px;max-height:900px;overflow:hidden;background:#141414;color:#eee;border:2px solid #444;border-radius:16px;padding:20px 0;display:none;font-size:30px}',
     '#tvgimy-menu h2{margin:0 0 12px;padding:0 32px;font-size:28px;color:#ffcc00;font-weight:normal}',
-    '#tvgimy-menu .it{padding:14px 32px}',
+    '#tvgimy-menu .it{padding:14px 32px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '#tvgimy-items{max-height:800px;overflow:hidden}',
+    '#tvgimy-chrome{position:fixed;left:0;top:0;width:100%;background:#202124;color:#e8eaed;font:24px/1.2 sans-serif;display:none;z-index:2147483645;box-shadow:0 3px 10px rgba(0,0,0,.7)}',
+    '#tvgimy-chrome .tg-row{display:flex;align-items:center;padding:8px 14px;white-space:nowrap;overflow:hidden}',
+    '#tvgimy-chrome .tg-row>*{margin-right:8px;flex-shrink:0}',
+    '#tvgimy-chrome .tg-tabs{padding-bottom:0}',
+    '#tvgimy-chrome .tg-tab{background:#2b2c2f;border-radius:12px 12px 0 0;padding:12px 18px;width:260px;overflow:hidden;text-overflow:ellipsis;color:#bdc1c6;flex-shrink:1}',
+    '#tvgimy-chrome .tg-tab.cur{background:#35363a;color:#fff}',
+    '#tvgimy-chrome .tg-x{padding:12px 6px;color:#9aa0a6;margin-left:-6px}',
+    '#tvgimy-chrome .tg-bar{background:#35363a}',
+    '#tvgimy-chrome .tg-btn{width:58px;height:58px;line-height:58px;text-align:center;border-radius:50%;font-size:30px}',
+    '#tvgimy-chrome .tg-omni{flex:1 1 auto;flex-shrink:1;min-width:200px;background:#202124;border-radius:29px;padding:14px 26px;overflow:hidden;text-overflow:ellipsis}',
+    '#tvgimy-chrome .tg-omni input{width:100%;background:transparent;border:0;color:#fff;font-size:24px;outline:0;padding:0}',
+    '#tvgimy-chrome .tg-bm{background:#35363a;border-top:1px solid #4a4d51;padding:6px 14px}',
+    '#tvgimy-chrome .tg-chip{padding:8px 16px;border-radius:18px;max-width:300px;overflow:hidden;text-overflow:ellipsis;color:#d0d3d7}',
+    '#tvgimy-chrome .tg-hint{color:#9aa0a6;font-size:20px;margin-left:auto}',
+    '#tvgimy-chrome .tg-on{box-shadow:inset 0 0 0 4px #8ab4f8;background:#4a4d51!important;color:#fff}',
     '#tvgimy-menu .it.on{background:#ffcc00;color:#000}',
     '#tvgimy-menu input{width:100%;font-size:28px;padding:8px;box-sizing:border-box}',
     '#tvgimy-diag{white-space:pre-wrap;font-size:20px;line-height:1.35;padding:0 32px;max-height:620px;overflow:hidden;color:#bbb}',
@@ -355,7 +386,7 @@
     root.appendChild(ui.ring); root.appendChild(ui.cursor); root.appendChild(ui.toast); root.appendChild(ui.menu); root.appendChild(ui.hint);
     document.body.appendChild(root);
     root.__tvgimyOk = true;
-    showHint('頻道▲ 游標/焦點　頻道▼ 全螢幕　長按 OK 選單', 4000);
+    showHint('長按 OK 瀏覽器列（分頁／網址／我的最愛）　頻道▲ 游標　頻道▼ 全螢幕', 4000);
   }
 
   var toastTimer = null;
@@ -436,7 +467,7 @@
     drawRing();
   }
   function drawRing() {
-    if (!focusEl || state.mode !== 'focus' || state.fs || state.menu) { if (ui.ring) ui.ring.style.display = 'none'; return; }
+    if (!focusEl || state.mode !== 'focus' || state.fs || state.menu || state.bar) { if (ui.ring) ui.ring.style.display = 'none'; return; }
     var r = focusEl.getBoundingClientRect();
     var s = ui.ring.style;
     s.display = 'block'; s.left = (r.left - 6) + 'px'; s.top = (r.top - 6) + 'px'; s.width = (r.width + 4) + 'px'; s.height = (r.height + 4) + 'px';
@@ -476,7 +507,7 @@
     // safety: if no keydown repeat for 400ms the key was released without keyup
     if (now - cur.lastKey > 400) cur.dirs = {};
     var keys = Object.keys(cur.dirs);
-    if (!keys.length) return;
+    if (!keys.length) { cursorHover(); return; }
     var dt = cur.lastT ? Math.min(50, t - cur.lastT) : 16; cur.lastT = t;
     var held = now - Math.min.apply(null, keys.map(function (k) { return cur.dirs[k]; }));
     // px per second: 260 → 1500 over 1.2 s (ease-in)
@@ -492,6 +523,12 @@
     cur.x = Math.max(0, Math.min(vw - 4, cur.x)); cur.y = Math.max(0, Math.min(vh - 4, cur.y));
     cursorPaint();
     cur.raf = requestAnimationFrame(cursorTick);
+  }
+  function cursorHover() {
+    ui.cursor.style.display = 'none';
+    var e = document.elementFromPoint(cur.x + 2, cur.y + 2);
+    ui.cursor.style.display = 'block';
+    pointAt(false, e, cur.x + 2, cur.y + 2);
   }
   function cursorClick() {
     ui.cursor.className = 'click'; setTimeout(function () { ui.cursor.className = ''; }, 120);
@@ -541,7 +578,7 @@
       document.documentElement.classList.add('tvgimy-fs');
       postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true });
       state.fs = true;
-      showHint('全螢幕：OK 播放/暫停　◀ ▶ 快退/快轉　返回 離開', 3000);
+      showHint('全螢幕：OK 播放/暫停　◀ ▶ 快退/快轉　▲▼ 叫出游標　返回 離開', 3000);
     } else {
       document.documentElement.classList.remove('tvgimy-fs');
       var marked = document.querySelectorAll('[data-tvgimy-fs]');
@@ -577,25 +614,86 @@
       var wrap = el('div', { 'class': 'it' });
       var inp = el('input', { type: 'url', id: 'tvgimy-url', value: 'https://' });
       wrap.appendChild(inp); ui.menu.appendChild(wrap);
-      menuItems = [{ label: '前往', act: function () { var v = inp.value.trim(); if (!/^https?:\/\//i.test(v)) v = 'https://' + v; if (/^https?:\/\/[^\s]+$/i.test(v)) { pushRecent(v); location.href = v; } } }];
+      menuItems = [{ label: '前往', act: function () { var v = inp.value.trim(); if (!/^https?:\/\//i.test(v)) v = 'https://' + v; if (/^https?:\/\/[^\s]+$/i.test(v)) { pushRecent(v); nav(v); } } }];
       var go = el('div', { 'class': 'it on' }, '前往'); ui.menu.appendChild(go);
       setTimeout(function () { try { inp.focus(); } catch (e) {} }, 50);
       return;
     }
+    if (menuView === 'tabs') {
+      var tabs = getTabs(), cur = store.get('tab', 0);
+      ui.menu.appendChild(el('h2', {}, '分頁（OK 切換　◀ 關閉　返回 上一層）'));
+      menuItems = tabs.map(function (t, i) { return { label: (i === cur ? '▶ ' : '　') + short(t), act: function () { switchTab(i); }, del: function () { closeTab(i); } }; });
+      menuItems.push({ label: '＋ 新分頁', act: function () { newTab(siteHome()); } });
+      paintItems(); return;
+    }
+    if (menuView === 'fav') {
+      var favs = store.get('fav', []);
+      ui.menu.appendChild(el('h2', {}, '我的最愛（OK 開啟　◀ 刪除　返回 上一層）'));
+      menuItems = favs.map(function (f, i) { return { label: '★ ' + short(f), act: function () { closeMenu(); nav(f.u); }, del: function () { var a = store.get('fav', []); a.splice(i, 1); store.set('fav', a); toast('已從我的最愛移除'); } }; });
+      if (!menuItems.length) menuItems.push({ label: '（還沒有，選單裡按「加入我的最愛」）', act: function () { openMenu('main'); } });
+      paintItems(); return;
+    }
+    if (menuView === 'speed') {
+      ui.menu.appendChild(el('h2', {}, '播放倍速'));
+      var now = store.get('rate', 1);
+      menuItems = RATES.map(function (r) { return { label: (r === now ? '● ' : '　') + r + 'x', act: function () { setRate(r); closeMenu(); } }; });
+      paintItems(); return;
+    }
     ui.menu.appendChild(el('h2', {}, 'tvgimy 選單'));
     menuItems = [];
-    HOME_SITES.forEach(function (s) { menuItems.push({ label: '前往 ' + s.name, act: function () { location.href = s.url; } }); });
-    store.get('recent', []).slice(0, 3).forEach(function (u) { menuItems.push({ label: '最近：' + u.replace(/^https?:\/\//, '').slice(0, 40), act: function () { location.href = u; } }); });
+    var isFav = favIndex(location.href) >= 0;
+    menuItems.push({ label: '分頁（' + getTabs().length + '）…', act: function () { openMenu('tabs'); } });
+    menuItems.push({ label: '我的最愛（' + store.get('fav', []).length + '）…', act: function () { openMenu('fav'); } });
+    menuItems.push({ label: isFav ? '☆ 從我的最愛移除這頁' : '★ 加入我的最愛', act: function () { toggleFav(); renderMenu(); } });
+    menuItems.push({ label: '播放倍速：' + store.get('rate', 1) + 'x …', act: function () { openMenu('speed'); } });
+    menuItems.push({ label: '＋ 新分頁', act: function () { newTab(siteHome()); } });
+    HOME_SITES.forEach(function (s) { menuItems.push({ label: '前往 ' + s.name, act: function () { nav(s.url); } }); });
+    store.get('recent', []).slice(0, 3).forEach(function (u) { menuItems.push({ label: '最近：' + u.replace(/^https?:\/\//, '').slice(0, 40), act: function () { nav(u); } }); });
     menuItems.push({ label: '輸入網址…', act: function () { openMenu('url'); } });
     menuItems.push({ label: '上一頁', act: function () { closeMenu(); history.back(); } });
     menuItems.push({ label: '重新整理', act: function () { location.reload(); } });
     menuItems.push({ label: (state.mode === 'cursor' ? '切到焦點模式' : '切到游標模式') + '（頻道▲）', act: function () { closeMenu(); setMode(state.mode === 'cursor' ? 'focus' : 'cursor'); } });
     menuItems.push({ label: '全螢幕（頻道▼）', act: function () { closeMenu(); setFs(true); } });
+    menuItems.push({ label: '播放時自動全螢幕：' + (store.get('autofs', false) ? '開' : '關'), act: function () { store.set('autofs', !store.get('autofs', false)); renderMenu(); } });
     menuItems.push({ label: '廣告過濾：' + (state.filter ? '開（按 OK 關閉並重載）' : '關（按 OK 開啟並重載）'), act: function () { state.filter = !state.filter; store.set('filter', state.filter); location.reload(); } });
     menuItems.push({ label: '診斷紀錄', act: function () { openMenu('diag'); } });
     menuItems.push({ label: '關閉選單', act: closeMenu });
-    menuItems.forEach(function (it, i) { var d = el('div', { 'class': 'it' + (i === menuIdx ? ' on' : '') }, it.label); ui.menu.appendChild(d); });
+    paintItems();
   }
+  function paintItems() {
+    if (menuIdx >= menuItems.length) menuIdx = Math.max(0, menuItems.length - 1);
+    var box = el('div', { id: 'tvgimy-items' });
+    menuItems.forEach(function (it, i) { box.appendChild(el('div', { 'class': 'it' + (i === menuIdx ? ' on' : '') }, it.label)); });
+    ui.menu.appendChild(box); scrollMenu();
+  }
+  function scrollMenu() { var on = ui.menu.querySelector('.it.on'); if (on && on.scrollIntoView) { try { on.scrollIntoView({ block: 'nearest' }); } catch (e) {} } }
+  function short(t) { var s = (t.t || '').trim() || t.u.replace(/^https?:\/\//, ''); return s.length > 34 ? s.slice(0, 34) + '…' : s; }
+  // ---- favorites
+  function favIndex(u) { var a = store.get('fav', []); for (var i = 0; i < a.length; i++) if (a[i].u === u) return i; return -1; }
+  function toggleFav() {
+    var a = store.get('fav', []), i = favIndex(location.href);
+    if (i >= 0) { a.splice(i, 1); toast('已從我的最愛移除'); }
+    else { a.unshift({ u: location.href, t: document.title }); toast('已加入我的最愛'); }
+    store.set('fav', a.slice(0, 50));
+  }
+  // ---- tabs (one page alive at a time: switching re-opens the saved URL)
+  function getTabs() { var t = store.get('tabs', []); if (!t.length) { t = [{ u: location.href, t: document.title }]; store.set('tabs', t); store.set('tab', 0); } return t; }
+  function syncTab() { var t = getTabs(), i = Math.min(store.get('tab', 0), t.length - 1); t[i] = { u: location.href, t: document.title }; store.set('tabs', t); store.set('tab', i); }
+  function switchTab(i) { syncTab(); var t = getTabs(); if (!t[i]) return; store.set('tab', i); closeMenu(); if (t[i].u !== location.href) nav(t[i].u); }
+  function siteHome() { for (var i = 0; i < HOME_SITES.length; i++) if (HOME_SITES[i].url.indexOf(location.host) >= 0) return HOME_SITES[i].url; return HOME_SITES[0].url; }
+  function newTab(u) { syncTab(); var t = getTabs(); if (t.length >= 12) { toast('分頁最多 12 個'); return; } t.push({ u: u, t: '' }); store.set('tabs', t); store.set('tab', t.length - 1); closeMenu(); nav(u); }
+  function closeTab(i) {
+    var t = getTabs(), cur = store.get('tab', 0);
+    if (t.length <= 1) { toast('只剩一個分頁'); return; }
+    t.splice(i, 1); store.set('tabs', t);
+    if (i === cur) { var n = Math.min(i, t.length - 1); store.set('tab', n); closeMenu(); nav(t[n].u); return; }
+    if (i < cur) store.set('tab', cur - 1);
+    toast('已關閉分頁');
+  }
+  // ---- playback speed
+  var RATES = [0.75, 1, 1.25, 1.5, 2, 3];
+  function setRate(r) { store.set('rate', r); video('rate', r); toast('倍速 ' + r + 'x'); }
+  function reapplyRate() { var r = store.get('rate', 1); if (r !== 1) video('rate', r); }
   function menuKey(k) {
     if (menuView === 'url') {
       if (k === KEY.ENTER) { menuItems[0].act(); return true; }
@@ -605,13 +703,109 @@
     if (k === KEY.UP) menuIdx = (menuIdx + menuItems.length - 1) % Math.max(1, menuItems.length);
     else if (k === KEY.DOWN) menuIdx = (menuIdx + 1) % Math.max(1, menuItems.length);
     else if (k === KEY.ENTER) { if (menuItems[menuIdx]) menuItems[menuIdx].act(); return true; }
+    else if (k === KEY.LEFT) { var it = menuItems[menuIdx]; if (it && it.del) { it.del(); if (state.menu) renderMenu(); } return true; }
     else if (k === KEY.RETURN || k === KEY.ESC || k === KEY.BACKSPACE) { if (menuView !== 'main') openMenu('main'); else closeMenu(); return true; }
     else return true;
     var its = ui.menu.querySelectorAll('.it');
     for (var i = 0; i < its.length; i++) its[i].className = 'it' + (i === menuIdx ? ' on' : '');
+    scrollMenu();
     return true;
   }
+  // ---- cross-site navigation: localStorage is per site, so carry shared state in the URL hash
+  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter'];
+  function nav(u) {
+    try {
+      var a = document.createElement('a'); a.href = u;
+      if (a.origin !== location.origin) {
+        var pl = { h: a.hash };
+        SHARED.forEach(function (k) { pl[k] = store.get(k, null); });
+        a.hash = 'tvgimy=' + encodeURIComponent(JSON.stringify(pl));
+        u = a.href;
+      }
+    } catch (e) {}
+    location.href = u;
+  }
   function pushRecent(u) { var r = store.get('recent', []).filter(function (x) { return x !== u; }); r.unshift(u); store.set('recent', r.slice(0, 8)); }
+
+  // ---------------------------------------------------------------- Chrome-like browser bar
+  // row 0: tabs (+ close ×, ＋)   row 1: ← → ⟳ ⌂ [address] ☆ ⋮   row 2: bookmarks (我的最愛)
+  var bar = { rows: [], r: 1, c: 4, editing: false };
+  function openBar() {
+    if (!ui.chrome) { ui.chrome = el('div', { id: 'tvgimy-chrome' }); document.getElementById('tvgimy-ui').appendChild(ui.chrome); }
+    syncTab(); state.bar = true; bar.editing = false; bar.r = 1; bar.c = 4;
+    renderBar(); ui.chrome.style.display = 'block'; drawRing();
+  }
+  function closeBar() { state.bar = false; bar.editing = false; if (ui.chrome) ui.chrome.style.display = 'none'; try { window.focus(); } catch (e) {} drawRing(); }
+  function cell(row, cls, text, act, title) { var d = el('div', { 'class': cls }, text); if (title) d.title = title; row.el.appendChild(d); row.cells.push({ el: d, act: act }); return d; }
+  function renderBar() {
+    var c = ui.chrome; c.innerHTML = ''; bar.rows = [];
+    // tabs
+    var tabs = getTabs(), cur = store.get('tab', 0);
+    var r0 = { el: el('div', { 'class': 'tg-row tg-tabs' }), cells: [] };
+    tabs.forEach(function (t, i) {
+      cell(r0, 'tg-tab' + (i === cur ? ' cur' : ''), (i === cur ? (document.title || short(t)) : short(t)), function () { if (i === cur) closeBar(); else switchTab(i); });
+      cell(r0, 'tg-x', '×', function () { closeTab(i); if (state.bar) { renderBar(); } });
+    });
+    cell(r0, 'tg-btn', '＋', function () { newTab(siteHome()); });
+    // toolbar
+    var r1 = { el: el('div', { 'class': 'tg-row tg-bar' }), cells: [] };
+    cell(r1, 'tg-btn', '←', function () { closeBar(); history.back(); });
+    cell(r1, 'tg-btn', '→', function () { closeBar(); history.forward(); });
+    cell(r1, 'tg-btn', '⟳', function () { location.reload(); });
+    cell(r1, 'tg-btn', '⌂', function () { closeBar(); nav(siteHome()); });
+    var omni = cell(r1, 'tg-omni', location.href.replace(/^https:\/\//, ''), function () { editOmni(); });
+    bar.omni = omni;
+    var fav = favIndex(location.href) >= 0;
+    cell(r1, 'tg-btn', fav ? '★' : '☆', function () { toggleFav(); renderBar(); });
+    cell(r1, 'tg-btn', '⋮', function () { closeBar(); openMenu('main'); });
+    // bookmarks bar
+    var r2 = { el: el('div', { 'class': 'tg-row tg-bm' }), cells: [] };
+    HOME_SITES.forEach(function (s2) { cell(r2, 'tg-chip', '◆ ' + s2.name, function () { closeBar(); nav(s2.url); }); });
+    store.get('fav', []).slice(0, 12).forEach(function (f) { cell(r2, 'tg-chip', '★ ' + short(f), function () { closeBar(); nav(f.u); }); });
+    r2.el.appendChild(el('div', { 'class': 'tg-hint' }, '返回 關閉　長按 OK 也能叫出'));
+    [r0, r1, r2].forEach(function (r) { c.appendChild(r.el); bar.rows.push(r); });
+    bar.r = Math.min(bar.r, bar.rows.length - 1);
+    bar.c = Math.min(bar.c, bar.rows[bar.r].cells.length - 1);
+    paintBar();
+  }
+  function paintBar() {
+    bar.rows.forEach(function (r, ri) { r.cells.forEach(function (x, ci) { x.el.classList[(ri === bar.r && ci === bar.c) ? 'add' : 'remove']('tg-on'); }); });
+    var on = bar.rows[bar.r] && bar.rows[bar.r].cells[bar.c];
+    if (on && on.el.scrollIntoView) { try { on.el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
+  }
+  function editOmni() {
+    bar.editing = true;
+    var inp = el('input', { type: 'url', id: 'tvgimy-omni' }); inp.value = location.href;
+    bar.omni.innerHTML = ''; bar.omni.appendChild(inp);
+    setTimeout(function () { try { inp.focus(); inp.select(); } catch (e) {} }, 30);
+  }
+  function goOmni() {
+    var inp = document.getElementById('tvgimy-omni'); if (!inp) return;
+    var v = inp.value.trim(); if (!v) return;
+    if (!/^https?:\/\//i.test(v)) v = /\s/.test(v) || v.indexOf('.') < 0 ? 'https://www.google.com/search?q=' + encodeURIComponent(v) : 'https://' + v;
+    pushRecent(v); closeBar(); nav(v);
+  }
+  function barKey(k) {
+    if (bar.editing) {
+      if (k === KEY.ENTER || k === KEY.IME_DONE) { goOmni(); return true; }
+      if (k === KEY.RETURN || k === KEY.ESC || k === KEY.IME_CANCEL) { bar.editing = false; renderBar(); return true; }
+      return false; // typing
+    }
+    var rows = bar.rows;
+    if (k === KEY.LEFT) bar.c = Math.max(0, bar.c - 1);
+    else if (k === KEY.RIGHT) bar.c = Math.min(rows[bar.r].cells.length - 1, bar.c + 1);
+    else if (k === KEY.UP || k === KEY.DOWN) {
+      var nr = bar.r + (k === KEY.UP ? -1 : 1);
+      if (nr < 0 || nr >= rows.length) return true;
+      var from = rows[bar.r].cells[bar.c].el.getBoundingClientRect(), cx = from.left + from.width / 2, best = 0, bd = 1e9;
+      rows[nr].cells.forEach(function (x, i) { var q = x.el.getBoundingClientRect(), dd = Math.abs(q.left + q.width / 2 - cx); if (dd < bd) { bd = dd; best = i; } });
+      bar.r = nr; bar.c = best;
+    }
+    else if (k === KEY.ENTER) { var x = rows[bar.r].cells[bar.c]; if (x) x.act(); return true; }
+    else if (k === KEY.RETURN || k === KEY.ESC || k === KEY.BACKSPACE) { closeBar(); return true; }
+    else return true;
+    paintBar(); return true;
+  }
 
   // ---------------------------------------------------------------- key handling (top)
   var enterDown = 0, enterLong = false, enterTimer = null;
@@ -624,14 +818,17 @@
       else if (k === KEY.UP) cursorDir('U', false); else if (k === KEY.DOWN) cursorDir('D', false);
       if (k === KEY.ENTER && enterDown) {
         clearTimeout(enterTimer); enterDown = 0;
-        if (!enterLong && !state.menu) shortEnter();
+        if (!enterLong && !state.menu && !state.bar) shortEnter();
         enterLong = false;
         return true;
       }
       return state.mode === 'cursor' && k >= 37 && k <= 40;
     }
     // keydown
-    if (state.menu) { if (k === KEY.ENTER) { if (!repeat && !enterDown) { /* menu enter acts immediately */ } } return menuKey(k); }
+    // OK still held from the long press that opened the bar/menu: swallow repeats
+    if ((state.bar || state.menu) && k === KEY.ENTER && (repeat || enterDown)) return true;
+    if (state.bar) return barKey(k);
+    if (state.menu) return menuKey(k);
     if (isTyping()) {
       if (k === KEY.RETURN || k === KEY.ESC) { document.activeElement.blur(); return true; }
       return false;
@@ -640,13 +837,13 @@
       case KEY.ENTER:
         if (repeat || enterDown) return true;
         enterDown = Date.now(); enterLong = false;
-        enterTimer = setTimeout(function () { enterLong = true; openMenu('main'); }, LONG_PRESS_MS);
+        enterTimer = setTimeout(function () { enterLong = true; openBar(); }, LONG_PRESS_MS);
         return true;
       case KEY.CHUP: case KEY.GREEN: case KEY.F2: case KEY.PAGEUP:
         if (!repeat) setMode(state.mode === 'cursor' ? 'focus' : 'cursor'); return true;
       case KEY.CHDOWN: case KEY.YELLOW: case KEY.F3: case KEY.PAGEDOWN:
         if (!repeat) setFs(!state.fs); return true;
-      case KEY.RED: case KEY.F1: if (!repeat) openMenu('main'); return true;
+      case KEY.RED: case KEY.F1: if (!repeat) openBar(); return true;
       case KEY.BLUE: case KEY.F4: if (!repeat) openMenu('diag'); return true;
       case KEY.PLAYPAUSE: video('toggle'); return true;
       case KEY.PLAY: video('play'); return true;
@@ -654,16 +851,17 @@
       case KEY.FF: video('seek', 30); toast('快轉 30 秒'); return true;
       case KEY.RW: video('seek', -10); toast('倒退 10 秒'); return true;
       case KEY.RETURN: case KEY.ESC:
-        if (state.fs) { setFs(false); return true; }
         if (state.mode === 'cursor') { setMode('focus'); return true; }
+        if (state.fs) { setFs(false); return true; }
         if (history.length > 1) { history.back(); return true; }
         return false;
     }
     if (k >= 37 && k <= 40) {
       var d = k === KEY.LEFT ? 'L' : k === KEY.RIGHT ? 'R' : k === KEY.UP ? 'U' : 'D';
-      if (state.fs) {
+      if (state.fs && state.mode !== 'cursor') {
         if (d === 'L') { video('seek', -10); toast('◀ 10 秒'); }
         else if (d === 'R') { video('seek', 10); toast('10 秒 ▶'); }
+        else if (!repeat) { setMode('cursor'); cursorDir(d, true); }
         return true;
       }
       if (state.mode === 'cursor') { cursorDir(d, true); return true; }
@@ -673,8 +871,8 @@
     return handled;
   }
   function shortEnter() {
-    if (state.fs) { video('toggle'); return; }
     if (state.mode === 'cursor') { cursorClick(); return; }
+    if (state.fs) { video('toggle'); return; }
     if (!focusEl) { moveFocus('D'); return; }
     activate(focusEl);
   }
@@ -692,22 +890,35 @@
       if (d.__tvgimy === 'key') { window.focus(); onKey(d.type, d.keyCode, d.repeat); }
       else if (d.__tvgimy === 'toast') toast(d.msg);
       else if (d.__tvgimy === 'log') { var all = store.get('log', []); all.push(d.e); store.set('log', all.slice(-60)); }
-      else if (d.__tvgimy === 'playing') { log('playing-recv', ''); autoFs(); }
+      else if (d.__tvgimy === 'playing') { log('playing-recv', ''); reapplyRate(); autoFs(); }
     });
-    window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') autoFs(); }, true);
+    window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') { reapplyRate(); autoFs(); } }, true);
+    window.addEventListener('load', function () { try { syncTab(); } catch (e) {} });
     function ready() {
       buildUI();
       // keep focus in top document so remote keys reach us
       setInterval(function () { var a = document.activeElement; if (a && a.tagName === 'IFRAME' && !state.menu) { try { a.blur(); window.focus(); } catch (e) {} } }, 700);
       pushRecent(location.href.split('#')[0]);
+      syncTab();
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready); else ready();
   }
   var autoFsDone = false;
-  function autoFs() { if (autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
+  function autoFs() { if (!store.get('autofs', false) || autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
 
   // ---------------------------------------------------------------- boot
-  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, log: function () { return state.events.slice(); }, isTop: IS_TOP };
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, log: function () { return state.events.slice(); }, isTop: IS_TOP };
+  if (IS_TOP) {
+    try {
+      var hm = location.hash.match(/^#tvgimy=(.*)$/);
+      if (hm) {
+        var pl = JSON.parse(decodeURIComponent(hm[1]));
+        SHARED.forEach(function (k) { if (pl[k] !== null && pl[k] !== undefined) store.set(k, pl[k]); });
+        state.filter = store.get('filter', true);
+        history.replaceState(history.state, '', location.pathname + location.search + (pl.h || ''));
+      }
+    } catch (e) { log('import-error', e.message); }
+  }
   installGuard();
   if (IS_TOP) installTop(); else installFrame();
   log('loaded', VERSION + ' ' + location.hostname + (IS_TOP ? ' top' : ' frame'));

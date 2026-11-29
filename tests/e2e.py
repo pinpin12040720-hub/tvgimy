@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOD = open(os.path.join(ROOT, "dist", "tvgimy.js"), encoding="utf-8").read()
 UA = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 5.5) AppleWebKit/537.36 (KHTML, like Gecko) 69.0.3497.106.1/5.5 TV Safari/537.36"
 site, out = sys.argv[1], sys.argv[2]
+LATE = "--late" in sys.argv  # TizenBrew evaluateScriptOnDocumentStart=false: Runtime.evaluate per context, after creation
 dns_srv = sys.argv[sys.argv.index("--dns") + 1] if "--dns" in sys.argv else None
 os.makedirs(out, exist_ok=True)
 base = ".".join(urlparse(site).hostname.split(".")[-2:])
@@ -56,6 +57,35 @@ def vstate(page):
     return best
 
 
+def long_enter(page):
+    page.keyboard.down("Enter"); time.sleep(0.9); page.keyboard.up("Enter"); time.sleep(0.3)
+
+
+def bar_open(page):
+    long_enter(page)
+    return page.evaluate("()=>getComputedStyle(document.getElementById('tvgimy-chrome')).display") == "block"
+
+
+def bar_keys(page, *keys):
+    for k in keys:
+        page.keyboard.press(k); time.sleep(0.08)
+
+
+def open_menu(page):
+    bar_open(page); bar_keys(page, "ArrowRight", "ArrowRight"); short_enter(page); time.sleep(0.4)  # ⋮
+
+
+def menu_pick(page, prefix):
+    labels = page.evaluate("()=>window.__tvgimy.menuLabels()")
+    idx = next((i for i, l in enumerate(labels) if l.strip().lstrip("●▶★☆　 ").startswith(prefix) or l.startswith(prefix)), None)
+    if idx is None:
+        return False
+    for _ in range(idx):
+        page.keyboard.press("ArrowDown"); time.sleep(0.05)
+    short_enter(page); time.sleep(0.5)
+    return True
+
+
 def short_enter(page):
     page.keyboard.down("Enter"); time.sleep(0.12); page.keyboard.up("Enter")
 
@@ -63,6 +93,8 @@ def short_enter(page):
 def wait_nav(page, pred, timeout=20):
     try:
         page.wait_for_url(lambda u: pred(u), timeout=timeout * 1000, wait_until="commit")
+        try: page.wait_for_function("()=>window.__tvgimy && document.getElementById('tvgimy-ui')", timeout=20000)
+        except Exception: pass
         return True
     except Exception:
         return False
@@ -79,7 +111,8 @@ with sync_playwright() as p:
     b = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
     ctx = b.new_context(user_agent=UA, viewport={"width": 1920, "height": 1080}, locale="zh-TW")
     ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});Object.defineProperty(navigator,'platform',{get:()=>'Linux armv7l'})")
-    ctx.add_init_script(MOD)  # == TizenBrew Page.addScriptToEvaluateOnNewDocument
+    if not LATE:
+        ctx.add_init_script(MOD)  # == TizenBrew Page.addScriptToEvaluateOnNewDocument
     if dns_srv:
         def route(r):
             h = urlparse(r.request.url).hostname
@@ -93,13 +126,20 @@ with sync_playwright() as p:
         try: pg.wait_for_load_state("commit", timeout=5000); res["popups"][-1]["final"] = pg.url
         except Exception: pass
     page = ctx.new_page()
+    if LATE:
+        def late(fr):
+            try: fr.evaluate(MOD)
+            except Exception: pass
+        page.on("domcontentloaded", lambda _: late(page.main_frame))
+        page.on("frameattached", lambda fr: fr.wait_for_load_state("domcontentloaded") or late(fr))
+        page.on("framenavigated", lambda fr: None if fr == page.main_frame else late(fr))
     ctx.on("page", on_popup)  # after our own tab, so only real popups count
 
     def on_nav(fr):
         if fr == page.main_frame:
             res["navs"].append(fr.url)
             h = urlparse(fr.url).hostname or ""
-            if fr.url.startswith("http") and not h.endswith(base):
+            if fr.url.startswith("http") and not h.endswith(base) and not h.endswith(("gimytv.biz", "gimyai.tw")):
                 res["foreign_main_navs"].append(fr.url)
     page.on("framenavigated", on_nav)
 
@@ -181,6 +221,18 @@ with sync_playwright() as p:
         s0 = vstate(page); time.sleep(8); s1 = vstate(page)
         check("video_plays", s1 and s0 and s1["t"] > s0["t"] + 1, f"{s0} -> {s1}")
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
+        check("no_auto_fullscreen", not fs)
+        # speed via menu: long OK → 播放倍速 → 1.5x
+        open_menu(page)
+        ok = menu_pick(page, "播放倍速") and menu_pick(page, "1.5x")
+        time.sleep(1)
+        rate = None
+        for fr in page.frames:
+            try:
+                r = fr.evaluate("()=>{const v=[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];return v&&v.clientWidth>0?v.playbackRate:null}")
+                if r: rate = r
+            except Exception: pass
+        check("speed_1_5x", ok and rate == 1.5, f"picked={ok} rate={rate}")
         if not fs:
             page.keyboard.press("PageDown"); time.sleep(1)  # == ChannelDown
         # geometry of the largest video in top-page coordinates
@@ -203,9 +255,49 @@ with sync_playwright() as p:
         short_enter(page); time.sleep(1)
         paused = vid.evaluate("()=>document.querySelector('video').paused")
         check("fs_enter_pauses", paused)
+        page.keyboard.press("ArrowDown"); time.sleep(0.5)
+        st = page.evaluate("()=>({m:window.__tvgimy.state.mode,fs:window.__tvgimy.state.fs,c:getComputedStyle(document.getElementById('tvgimy-cursor')).display})")
+        check("fs_arrow_shows_cursor", st["m"] == "cursor" and st["fs"] and st["c"] == "block", st)
+        page.screenshot(path=f"{out}/5b_fs_cursor.png")
+        page.keyboard.press("Escape"); time.sleep(0.5)
+        st = page.evaluate("()=>({m:window.__tvgimy.state.mode,fs:window.__tvgimy.state.fs})")
+        check("return_leaves_cursor_keeps_fs", st["m"] == "focus" and st["fs"], st)
         page.keyboard.press("Escape"); time.sleep(1)
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
         check("return_exits_fullscreen", not fs)
+        # favorites: add this play page, then it shows in the list
+        play_url = page.url
+        opened = bar_open(page)
+        page.screenshot(path=f"{out}/6_chrome_bar.png")
+        check("chrome_bar_opens", opened)
+        bar_keys(page, "ArrowRight"); short_enter(page); time.sleep(0.3)  # ☆
+        favs = page.evaluate("()=>JSON.parse(localStorage.getItem('tvgimy.fav')||'[]')")
+        page.keyboard.press("Escape"); time.sleep(0.3)
+        check("fav_added", any(f["u"] == play_url for f in favs), [f["u"][-40:] for f in favs])
+        # tabs: new tab → home; switch back to tab 1 → play page
+        bar_open(page); bar_keys(page, "ArrowUp", *["ArrowRight"] * 10); short_enter(page)  # ＋
+        went = wait_nav(page, lambda u: urlparse(u).path in ("", "/") and base in u)
+        time.sleep(2)
+        tabs = page.evaluate("()=>JSON.parse(localStorage.getItem('tvgimy.tabs')||'[]')")
+        check("new_tab_opens", went and len(tabs) == 2, [t["u"][-40:] for t in tabs])
+        bar_open(page); page.screenshot(path=f"{out}/7_two_tabs.png")
+        bar_keys(page, "ArrowUp", *["ArrowLeft"] * 10); short_enter(page)  # first tab
+        back = wait_nav(page, lambda u: u == play_url)
+        time.sleep(2)
+        check("switch_tab_restores", back, page.url)
+        # address bar: type a URL and go
+        bar_open(page); short_enter(page); time.sleep(0.3)  # omnibox
+        page.keyboard.type(site.replace("https://", "")); page.keyboard.press("Enter")
+        went = wait_nav(page, lambda u: urlparse(u).path in ("", "/") and base in u)
+        check("omnibox_navigates", went, page.url)
+        page.go_back(); wait_nav(page, lambda u: u == play_url); time.sleep(2)
+        # cross-site: bookmark chip to the other site keeps favorites + tabs
+        other = "gimyai.tw" if base == "gimytv.biz" else "gimytv.biz"
+        bar_open(page); bar_keys(page, "ArrowDown", *["ArrowLeft"] * 10, *(["ArrowRight"] if other == "gimyai.tw" else [])); short_enter(page)
+        went = wait_nav(page, lambda u: other in u); time.sleep(1.5)
+        st = page.evaluate("()=>({fav:JSON.parse(localStorage.getItem('tvgimy.fav')||'[]').map(f=>f.u),tabs:JSON.parse(localStorage.getItem('tvgimy.tabs')||'[]').length,url:location.href})")
+        check("cross_site_keeps_state", went and play_url in st["fav"] and st["tabs"] >= 2 and "tvgimy=" not in st["url"], st)
+        page.go_back(); wait_nav(page, lambda u: base in u); time.sleep(2)
 
     # 6. cursor mode smoothness (held key with TV-like repeats every 50 ms)
     page.keyboard.press("PageUp"); time.sleep(0.4)  # == ChannelUp

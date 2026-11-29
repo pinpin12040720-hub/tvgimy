@@ -231,6 +231,19 @@ with sync_playwright() as p:
         check("video_plays", s1 and s0 and s1["t"] > s0["t"] + 1, f"{s0} -> {s1}")
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
         check("no_auto_fullscreen", not fs)
+        # the player asks for native fullscreen (TV aliplayer does) → must become our pseudo fullscreen
+        for fr in page.frames:
+            try: fr.evaluate("()=>{const v=document.querySelector('video');if(v&&v.clientWidth>0){(v.parentElement||v).requestFullscreen();}}")
+            except Exception: pass
+        time.sleep(1)
+        st = page.evaluate("()=>({fs:window.__tvgimy.state.fs,native:!!(document.fullscreenElement||document.webkitFullscreenElement)})")
+        check("native_fs_becomes_pseudo", st["fs"] and not st["native"], st)
+        page.keyboard.press("PageUp"); time.sleep(0.4)  # ChannelUp in fullscreen → cursor visible
+        st = page.evaluate("()=>{const c=document.getElementById('tvgimy-cursor');const r=c.getBoundingClientRect();const e=document.elementFromPoint(r.left+3,r.top+3);return {m:window.__tvgimy.state.mode,d:getComputedStyle(c).display}}")
+        check("fs_chup_cursor", st["m"] == "cursor" and st["d"] == "block", st)
+        page.keyboard.press("PageUp"); time.sleep(0.3)
+        page.keyboard.press("PageDown"); time.sleep(0.5)  # leave fullscreen again; flow below re-enters
+        fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")
         # speed via menu: long OK → 播放倍速 → 1.5x
         open_menu(page)
         ok = menu_pick(page, "播放倍速") and menu_pick(page, "1.5x")

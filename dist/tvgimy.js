@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   if (window.__tvgimy) return;
-  var VERSION = '0.2.2';
+  var VERSION = '0.2.3';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -84,7 +84,37 @@
   }
 
   // ================================================================ GUARD (all frames, document start)
+  // Native (Fullscreen API) fullscreen shows only the player element, hiding our cursor/bar/hints.
+  // Turn every native request into our CSS pseudo-fullscreen in the top page.
+  function blockNativeFullscreen() {
+    function ask(want) { try { window.top.postMessage({ __tvgimy: want ? 'wantFs' : 'exitFs' }, '*'); } catch (e) {} }
+    function fake() { ask(true); return Promise.resolve(); }
+    function fakeExit() { ask(false); return Promise.resolve(); }
+    ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen'].forEach(function (n) { try { if (Element.prototype[n]) Element.prototype[n] = fake; } catch (e) {} });
+    ['webkitEnterFullscreen', 'webkitEnterFullScreen'].forEach(function (n) { try { if (HTMLVideoElement.prototype[n]) HTMLVideoElement.prototype[n] = fake; } catch (e) {} });
+    // if a site got into native fullscreen before we patched (late injection), back out of it
+    function check() {
+      var fe = document.fullscreenElement || document.webkitFullscreenElement || document.webkitCurrentFullScreenElement;
+      if (!fe) return;
+      try { (document.webkitExitFullscreen || document.exitFullscreen || document.webkitCancelFullScreen).call(document); } catch (e) {}
+      log('native-fs-exit', fe.tagName);
+      ask(true);
+    }
+    document.addEventListener('webkitfullscreenchange', check, true);
+    document.addEventListener('fullscreenchange', check, true);
+    check();
+    // exit requests while we are not natively fullscreen = the player's own "exit fullscreen" button
+    ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen'].forEach(function (n) {
+      try {
+        var orig = Document.prototype[n] || document[n];
+        if (!orig) return;
+        var wrapped = function () { if (document.fullscreenElement || document.webkitFullscreenElement) return orig.apply(this, arguments); return fakeExit(); };
+        if (Document.prototype[n]) Document.prototype[n] = wrapped; else document[n] = wrapped;
+      } catch (e) {}
+    });
+  }
   function installGuard() {
+    blockNativeFullscreen();
     // 1. window.open → blocked (also on windows reached through iframes: pristine-open bypass)
     function fakeWin() { return { closed: false, close: function () {}, focus: function () {}, blur: function () {}, document: null, location: { href: '' }, postMessage: function () {} }; }
     function patchOpen(w) {
@@ -191,7 +221,7 @@
       var nodes = document.querySelectorAll('body > *, body > * > *, iframe');
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
-        if (el.id === 'tvgimy-ui' || el.__tvgimyOk || el.getAttribute('data-tvgimy-fs') !== null) continue;
+        if (el.id === 'tvgimy-ui' || el.__tvgimyOk || el.getAttribute('data-tvgimy-fs') !== null || (el.id && el.id.indexOf('tvgimy') === 0) || (el.closest && el.closest('#tvgimy-ui'))) continue;
         if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'LINK') continue;
         var cs = window.getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -903,6 +933,8 @@
       else if (d.__tvgimy === 'toast') toast(d.msg);
       else if (d.__tvgimy === 'log') { var all = store.get('log', []); all.push(d.e); store.set('log', all.slice(-60)); }
       else if (d.__tvgimy === 'playing') { log('playing-recv', ''); reapplyRate(); autoFs(); }
+      else if (d.__tvgimy === 'wantFs') { if (!state.fs) setFs(true); }
+      else if (d.__tvgimy === 'exitFs') { if (state.fs) setFs(false); }
     });
     window.addEventListener('playing', function (ev) { if (ev.target && ev.target.tagName === 'VIDEO') { reapplyRate(); autoFs(); } }, true);
     window.addEventListener('load', function () { try { syncTab(); } catch (e) {} });

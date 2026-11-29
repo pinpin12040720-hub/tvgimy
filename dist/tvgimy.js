@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.2.4';
+  var VERSION = '0.2.5';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -302,9 +302,21 @@
       st.textContent = 'iframe[data-tvgimy-fs]{position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;z-index:2147483600!important;border:0!important;background:#000!important}';
     } else if (!on && st) { st.textContent = ''; var m = document.querySelectorAll('[data-tvgimy-fs]'); for (var j = 0; j < m.length; j++) m[j].removeAttribute('data-tvgimy-fs'); }
   }
+  // post to every descendant window (window.frames works across origins), so a frame without the
+  // module in the middle of the chain cannot swallow the command; receivers dedupe by id
   function postToFrames(msg) {
-    var fr = document.querySelectorAll('iframe');
-    for (var i = 0; i < fr.length; i++) { try { fr[i].contentWindow.postMessage(msg, '*'); } catch (e) {} }
+    var n = 0;
+    (function walk(w, depth) {
+      if (depth > 6) return;
+      var len = 0; try { len = w.frames.length; } catch (e) { return; }
+      for (var i = 0; i < len; i++) {
+        var f = null; try { f = w.frames[i]; } catch (e) {}
+        if (!f) continue;
+        try { f.postMessage(msg, '*'); n++; } catch (e) {}
+        walk(f, depth + 1);
+      }
+    })(window, 0);
+    return n;
   }
 
   // ================================================================ FRAME side (non-top)
@@ -618,14 +630,14 @@
       }
       if (inner) inner.setAttribute('data-tvgimy-fs', '');
       document.documentElement.classList.add('tvgimy-fs');
-      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true });
+      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: true, id: 'f' + Date.now() });
       state.fs = true;
       showHint('全螢幕：OK 播放/暫停　◀ ▶ 快退/快轉　▲▼ 叫出游標　返回 離開', 3000);
     } else {
       document.documentElement.classList.remove('tvgimy-fs');
       var marked = document.querySelectorAll('[data-tvgimy-fs]');
       for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('data-tvgimy-fs');
-      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: false });
+      postToFrames({ __tvgimy: 'cmd', cmd: 'fill', v: false, id: 'f' + Date.now() });
       state.fs = false;
       if (focusEl) setFocus(focusEl);
     }

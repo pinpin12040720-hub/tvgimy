@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   if (window.__tvgimy) return;
-  var VERSION = '0.2.1';
+  var VERSION = '0.2.2';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -291,7 +291,8 @@
     window.addEventListener('keyup', function (ev) { forwardKey('keyup', ev); }, true);
     function forwardKey(type, ev) {
       ev.preventDefault(); ev.stopImmediatePropagation();
-      try { window.top.postMessage({ __tvgimy: 'key', type: type, keyCode: ev.keyCode, repeat: ev.repeat }, '*'); } catch (e) {}
+      var at = 0; try { at = Date.now() - (performance.now() - ev.timeStamp); } catch (e) {}
+      try { window.top.postMessage({ __tvgimy: 'key', type: type, keyCode: ev.keyCode, repeat: ev.repeat, at: at }, '*'); } catch (e) {}
     }
     // tell top when playback starts (auto fullscreen)
     window.addEventListener('playing', function (ev) {
@@ -808,17 +809,28 @@
   }
 
   // ---------------------------------------------------------------- key handling (top)
-  var enterDown = 0, enterLong = false, enterTimer = null;
+  var enterDown = 0, enterDownTs = 0, enterLong = false, enterTimer = null;
   function isTyping() { var a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable) && !(a.closest && a.closest('#tvgimy-ui') && menuView !== 'url'); }
 
+  var keyTrace = [];
+  // wall-clock time the key event really happened (works for forwarded frame events too)
+  function evAt(ev) {
+    if (!ev) return 0;
+    if (ev.at) return ev.at;
+    try { if (ev.timeStamp && window.performance) return Date.now() - (performance.now() - ev.timeStamp); } catch (e) {}
+    return 0;
+  }
   function onKey(type, k, repeat, ev) {
+    keyTrace.push(type.charAt(3) + k + (repeat ? 'r' : '') + (ev ? '' : 'f')); if (keyTrace.length > 30) keyTrace.shift();
     var handled = true;
     if (type === 'keyup') {
       if (k === KEY.LEFT) cursorDir('L', false); else if (k === KEY.RIGHT) cursorDir('R', false);
       else if (k === KEY.UP) cursorDir('U', false); else if (k === KEY.DOWN) cursorDir('D', false);
       if (k === KEY.ENTER && enterDown) {
         clearTimeout(enterTimer); enterDown = 0;
-        if (!enterLong && !state.menu && !state.bar) shortEnter();
+        // main thread may have been busy: judge by the events' own timestamps too
+        var upAt = evAt(ev), held = (enterDownTs && upAt) ? upAt - enterDownTs : 0;
+        if (!enterLong && !state.menu && !state.bar) { if (held >= LONG_PRESS_MS) openBar(); else shortEnter(); }
         enterLong = false;
         return true;
       }
@@ -836,7 +848,7 @@
     switch (k) {
       case KEY.ENTER:
         if (repeat || enterDown) return true;
-        enterDown = Date.now(); enterLong = false;
+        enterDown = Date.now(); enterDownTs = evAt(ev); enterLong = false;
         enterTimer = setTimeout(function () { enterLong = true; openBar(); }, LONG_PRESS_MS);
         return true;
       case KEY.CHUP: case KEY.GREEN: case KEY.F2: case KEY.PAGEUP:
@@ -887,7 +899,7 @@
     window.addEventListener('message', function (ev) {
       var d = ev.data;
       if (!d || !d.__tvgimy) return;
-      if (d.__tvgimy === 'key') { window.focus(); onKey(d.type, d.keyCode, d.repeat); }
+      if (d.__tvgimy === 'key') { window.focus(); onKey(d.type, d.keyCode, d.repeat, d.at ? { at: d.at } : null); }
       else if (d.__tvgimy === 'toast') toast(d.msg);
       else if (d.__tvgimy === 'log') { var all = store.get('log', []); all.push(d.e); store.set('log', all.slice(-60)); }
       else if (d.__tvgimy === 'playing') { log('playing-recv', ''); reapplyRate(); autoFs(); }
@@ -897,7 +909,14 @@
     function ready() {
       buildUI();
       // keep focus in top document so remote keys reach us
-      setInterval(function () { var a = document.activeElement; if (a && a.tagName === 'IFRAME' && !state.menu) { try { a.blur(); window.focus(); } catch (e) {} } }, 700);
+      setInterval(function () {
+        if (state.menu || (state.bar && bar.editing)) return;
+        var a = document.activeElement;
+        try {
+          if (a && a.tagName === 'IFRAME') { a.blur(); window.focus(); }
+          else if (!document.hasFocus()) { window.focus(); if (document.body) { document.body.tabIndex = -1; document.body.focus(); } }
+        } catch (e) {}
+      }, 500);
       pushRecent(location.href.split('#')[0]);
       syncTab();
     }
@@ -907,7 +926,7 @@
   function autoFs() { if (!store.get('autofs', false) || autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
 
   // ---------------------------------------------------------------- boot
-  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, log: function () { return state.events.slice(); }, isTop: IS_TOP };
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP };
   if (IS_TOP) {
     try {
       var hm = location.hash.match(/^#tvgimy=(.*)$/);

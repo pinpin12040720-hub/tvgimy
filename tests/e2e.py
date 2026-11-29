@@ -62,8 +62,14 @@ def long_enter(page):
 
 
 def bar_open(page):
+    page.evaluate("()=>{window.__kc=[];window.addEventListener('keydown',e=>window.__kc.push(e.keyCode+(e.repeat?'r':'')),true)}")
     long_enter(page)
-    return page.evaluate("()=>getComputedStyle(document.getElementById('tvgimy-chrome')).display") == "block"
+    st = page.evaluate("()=>{const c=document.getElementById('tvgimy-chrome');return {d:c?getComputedStyle(c).display:null,bar:window.__tvgimy&&window.__tvgimy.state.bar,menu:window.__tvgimy&&window.__tvgimy.state.menu,ae:document.activeElement&&document.activeElement.tagName,hf:document.hasFocus(),v:window.__tvgimy&&window.__tvgimy.version,ld:!!window.__tvgimyLoader}}")
+    if st["d"] != "block":
+        print("DEBUG bar_open", st, page.url, page.evaluate("()=>window.__tvgimy.keyDbg()"), flush=True)
+        page.evaluate("()=>window.__tvgimy.onKey('keydown',13,false)"); time.sleep(0.9)
+        print("DEBUG direct", page.evaluate("()=>({bar:window.__tvgimy.state.bar,el:!!document.getElementById('tvgimy-chrome'),ui:!!document.getElementById('tvgimy-ui'),uis:document.querySelectorAll('#tvgimy-ui').length})"), flush=True)
+    return st["d"] == "block"
 
 
 def bar_keys(page, *keys):
@@ -118,6 +124,9 @@ with sync_playwright() as p:
             h = urlparse(r.request.url).hostname
             return r.abort("namenotresolved") if dns_blocked(h) else r.continue_()
         ctx.route("**/*", route)
+    if "--loader" in sys.argv and "--remote" not in sys.argv:  # serve the local build at the loader's URL
+        LOCAL = open(os.path.join(ROOT, "dist", "tvgimy.js"), encoding="utf-8").read()
+        ctx.route("https://raw.githubusercontent.com/pinpin12040720-hub/tvgimy/**", lambda r: r.fulfill(status=200, body=LOCAL, headers={"Access-Control-Allow-Origin": "*", "Content-Type": "text/plain; charset=utf-8"}))
     T0 = time.time()
     def on_popup(pg):
         try: op = pg.opener().url if pg.opener() else None

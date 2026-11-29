@@ -50,3 +50,9 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
 - 換站時（例如 gimyai → gimytv）模組把分頁、我的最愛、設定放在網址 hash 帶過去，各站的 localStorage 不互通。
 - TizenBrew 以 `evaluateScriptOnDocumentStart: false` 載入（設 true 時 TizenBrew 點了沒反應）；測試加 `--late` 模擬這種注入時機。
 - 測試：gimytv / gimyai × (AdGuard 晚注入、無 DNS 晚注入、AdGuard 早注入) 26 項全過。
+
+## 0.2.2 — 載入器（免重開機更新）
+- TizenBrew 把模組主檔快取在背景服務記憶體，電視一般關機（待機）不會清掉。所以主檔改為 `dist/loader.js`：每次開頁從 `raw.githubusercontent.com/.../main/dist/tvgimy.js` 抓最新版（瀏覽器快取 5 分鐘）。頂層同步抓，子框架先用 localStorage 舊版、背景更新。
+- **電視上請用模組名稱 `gh/pinpin12040720-hub/tvgimy@main`**（新名稱會讓 TizenBrew 兩層快取都重抓），舊的 `tvgimy` 刪掉。
+- 長按 OK 改用按鍵事件本身的時間判斷，主執行緒忙時也不會誤判成短按；網頁失去焦點時自動搶回。
+- 測試 `--loader`（用本地版本模擬 raw 回應）／`--loader --remote`（真的從 GitHub 抓）。

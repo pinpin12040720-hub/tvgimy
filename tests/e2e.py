@@ -241,6 +241,11 @@ with sync_playwright() as p:
         page.keyboard.press("PageUp"); time.sleep(0.4)  # ChannelUp in fullscreen → cursor visible
         st = page.evaluate("()=>{const c=document.getElementById('tvgimy-cursor');const r=c.getBoundingClientRect();const e=document.elementFromPoint(r.left+3,r.top+3);return {m:window.__tvgimy.state.mode,d:getComputedStyle(c).display}}")
         check("fs_chup_cursor", st["m"] == "cursor" and st["d"] == "block", st)
+        y0 = page.evaluate("()=>window.__tvgimy.cursor.y")
+        for _ in range(3): page.keyboard.press("ArrowUp")
+        time.sleep(0.3)
+        y1 = page.evaluate("()=>window.__tvgimy.cursor.y")
+        check("fs_cursor_moves_right_after_entering", y1 < y0 - 10, {"y0": y0, "y1": y1, "osd": page.evaluate("()=>window.__tvgimy.osd.on")})
         page.keyboard.press("PageUp"); time.sleep(0.3)
         page.keyboard.press("PageDown"); time.sleep(0.5)  # leave fullscreen again; flow below re-enters
         fs = page.evaluate("()=>document.documentElement.classList.contains('tvgimy-fs')")

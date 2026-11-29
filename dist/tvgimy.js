@@ -634,6 +634,7 @@
   }
   function setMode(m) {
     state.mode = m; store.set('mode', m);
+    if (m === 'cursor' && osd.on) hideOsd(); // the bar would swallow the arrows; Return brings it back
     cursorShow(m === 'cursor');
     drawRing();
     toast(m === 'cursor' ? '游標模式（方向鍵移動、OK 點擊）' : '焦點模式（方向鍵跳選項）');

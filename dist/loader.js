@@ -8,7 +8,10 @@
  * ES5 on purpose.
  */
 (function () {
-  if (window.__tvgimyLoader) return;
+  // per document, not per window: an iframe's initial about:blank window is reused for its first
+  // same-origin navigation, so a window flag would skip the real page
+  if (document.__tvgimyLoader) return;
+  document.__tvgimyLoader = true;
   window.__tvgimyLoader = true;
   // per-minute query: the TV's browser cache ignores cache-control overrides, so bust it ourselves
   var SRC = 'https://raw.githubusercontent.com/pinpin12040720-hub/tvgimy/main/dist/tvgimy.js?m=' + Math.floor(Date.now() / 60000);

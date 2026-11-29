@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.2.5';
+  var VERSION = '0.2.6';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -980,6 +980,27 @@
   var autoFsDone = false;
   function autoFs() { if (!store.get('autofs', false) || autoFsDone || state.fs) return; autoFsDone = true; setTimeout(function () { setFs(true); }, 300); }
 
+  // Same-origin child frames that missed injection (e.g. TizenBrew's loader skipped them because the
+  // frame's initial about:blank window was reused): run the cached module inside them ourselves.
+  function adoptChildFrames() {
+    function code() { try { return localStorage.getItem('tvgimy.code'); } catch (e) { return null; } }
+    function scan() {
+      var fr = document.getElementsByTagName('iframe');
+      for (var i = 0; i < fr.length; i++) {
+        var w = null; try { w = fr[i].contentWindow; } catch (e) {}
+        if (!w) continue;
+        try {
+          if (w.__tvgimy || !/^https?:$/.test(w.location.protocol) || !w.document || !w.document.documentElement) continue;
+          var c = code(); if (!c) return;
+          w.eval(c);
+          log('adopted-frame', w.location.host + w.location.pathname);
+        } catch (e) { /* cross-origin: that frame's own injection handles it */ }
+      }
+    }
+    setInterval(scan, 1500);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan); else scan();
+  }
+
   // ---------------------------------------------------------------- boot
   window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP };
   if (IS_TOP) {
@@ -994,6 +1015,7 @@
     } catch (e) { log('import-error', e.message); }
   }
   installGuard();
+  adoptChildFrames();
   if (IS_TOP) installTop(); else installFrame();
   log('loaded', VERSION + ' ' + location.hostname + (IS_TOP ? ' top' : ' frame'));
 })();

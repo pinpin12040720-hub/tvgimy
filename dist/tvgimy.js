@@ -782,13 +782,23 @@
     log('nextcd', '');
   }
   function stopNextCd() { if (!nextCd) return; clearTimeout(nextCd.t); try { nextCd.box.parentNode.removeChild(nextCd.box); } catch (e) {} nextCd = null; }
+  // finished episode opened again (the site's player may restore its own position at the very end):
+  // start over, like YouTube; and only count the end after this page really played for a while
+  var playMs = 0, lastPlayAt = 0, restartDone = false;
   function onVstat(s) {
     maybeResume(s);
+    var now = Date.now();
+    if (!s.p && vs && !vs.p && lastPlayAt) playMs += Math.min(2000, now - lastPlayAt);
+    lastPlayAt = s.p ? 0 : now;
     vs = s;
+    if (!restartDone && s.d > 120 && playMs < 15000) {
+      var hd = histGet(pageUrl());
+      if (hd && hd.done && s.t > s.d - 90) { restartDone = true; video('seekTo', 0); toast('這集已看完，從頭播放', 3000); log('restart', ''); return; }
+    }
     histSave(s.p || s.e);
     // players often loop or never fire 'ended' (HLS): treat the last seconds as the end
     // countdown over the last 10 s, so it reaches 0 together with the site's own auto-next (if any)
-    if (s.d > 120 && (s.e || (!s.p && s.t >= s.d - 10))) startNextCd(); // short = pre-roll ad
+    if (s.d > 120 && playMs >= 15000 && (s.e || (!s.p && s.t >= s.d - 10))) startNextCd(); // short = pre-roll ad
     // cancelled: stop just before the end, otherwise the site's own auto-next would still jump
     if (cdDismissed && !s.p && s.d > 120 && s.t >= s.d - 1.2 - 0.6 * (s.r || 1)) video('pause');
     else if (cdDismissed && s.d && s.t < s.d - 30) cdDismissed = false; // rewound / looped: the next end counts again
@@ -1157,7 +1167,7 @@
     // keydown
     if (nextCd && (k === KEY.ENTER || k === KEY.RETURN || k === KEY.ESC)) {
       stopNextCd();
-      if (k === KEY.ENTER) goEp(1); else { cdDismissed = true; toast('已取消自動下一集'); }
+      if (k === KEY.ENTER) goEp(1); else { cdDismissed = true; video('pause'); toast('已取消自動下一集（已暫停）', 2500); }
       return true;
     }
     // OK still held from the long press that opened the bar/menu: swallow repeats

@@ -398,11 +398,14 @@ with sync_playwright() as p:
             nx = page.evaluate("()=>window.__tvgimy.epLink(1)")
             if nx:
                 END = "()=>{const v=document.querySelector('video');v.currentTime=v.duration-2;v.play()}"
-                vf = vframe(); vf.evaluate(END)
+                vf = vframe(); (vframe() or vf).evaluate("()=>{const v=document.querySelector('video');v.currentTime=v.duration/2;v.play()}"); time.sleep(16)  # countdown needs >=15 s of real playback on the page
                 cd = False
-                for _ in range(12):
-                    time.sleep(0.5)
+                for _ in range(20):  # HLS near the end often stalls in headless Chromium: retry
+                    try: (vframe() or vf).evaluate(END)
+                    except Exception: pass
+                    time.sleep(1.5)
                     if page.evaluate("()=>window.__tvgimy.nextCd()"): cd = True; break
+                if not cd: print("DIAG cd1", page.evaluate("()=>({vs:window.__tvgimy.vs(),log:JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-5)})"), vstate(page), flush=True)
                 page.screenshot(path=f"{out}/6_next_countdown.png")
                 check("end_shows_next_countdown", cd)
                 u0 = page.url
@@ -410,6 +413,11 @@ with sync_playwright() as p:
                 check("return_cancels_countdown", not page.evaluate("()=>window.__tvgimy.nextCd()") and page.url == u0, page.url)
                 # fresh page, end again; OK = play the next one now
                 page.reload(wait_until="domcontentloaded"); time.sleep(3); tvkey(page, 415)
+                for _ in range(20):
+                    vf = vframe()
+                    if vf: break
+                    time.sleep(1)
+                (vframe() or vf).evaluate("()=>{const v=document.querySelector('video');v.currentTime=v.duration/2;v.play()}"); time.sleep(16)  # countdown needs >=15 s of real playback on the page
                 cd = False
                 for _ in range(20):
                     time.sleep(1.5)

@@ -6,7 +6,7 @@
   function log(m) { out.push(new Date().toISOString() + ' ' + m); try { fs.writeFileSync('/home/owner/share/tvgimy-' + ACTION + '.log', out.join('\n')); } catch (e) {} }
   // status page for the LAN (http://<tv>:8099/), closes itself after 10 minutes
   var srv = null;
-  try { srv = http.createServer(function (q, r) { r.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); r.end(out.join('\n')); }); srv.on('error', function (e) { log('http ' + e.message); }); srv.listen(8099); setTimeout(function () { try { srv.close(); } catch (e) {} }, 600000); } catch (e) { log('http ' + e.message); }
+  try { srv = http.createServer(function (q, r) { r.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); r.end(out.join('\n')); }); var port = 8099; srv.on('error', function (e) { if (e.code === 'EADDRINUSE' && port < 8109) { port++; srv.listen(port); } else log('http ' + e.message); }); srv.on('listening', function () { log('status on :' + port); }); srv.listen(port); setTimeout(function () { try { srv.close(); } catch (e) {} }, 600000); } catch (e) { log('http ' + e.message); }
   function pkt(cmd, a0, a1, data) {
     var c = new Buffer(cmd).readUInt32LE(0), d = data ? new Buffer(data + '\0') : new Buffer(0), sum = 0, i;
     for (i = 0; i < d.length; i++) sum = (sum + d[i]) >>> 0;
@@ -42,6 +42,10 @@
       fs.writeFileSync(FILE, new Buffer('', 'base64'));
       log('wrote ' + FILE + ' ' + fs.statSync(FILE).size + ' bytes');
       shell('0 vd_appinstall ' + PKG + ' ' + FILE, function (t, why) { log('result (' + why + '):\n' + t); log('END'); });
+    } else if (ACTION === 'info') {
+      ['/home/owner/share/tizenbrewConfig.json'].forEach(function (f) { try { log(f + ': ' + fs.readFileSync(f, 'utf8')); } catch (e) { log(f + ': ' + e.message); } });
+      try { log('share: ' + fs.readdirSync('/home/owner/share').join(' ')); } catch (e) {}
+      log('END');
     } else {
       shell('0 vd_appuninstall ' + PKG, function (t, why) { log('result (' + why + '):\n' + t); log('END'); });
     }

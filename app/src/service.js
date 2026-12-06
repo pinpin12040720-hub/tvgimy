@@ -4,7 +4,7 @@
 // http(s) frame, then open the site. index.html asks for this through http://127.0.0.1:8125.
 'use strict';
 var http = require('http'), net = require('net'), crypto = require('crypto'), urlm = require('url');
-var APP = 'TvGimyLnch.GimyTV', PORT = 8125, START = 'https://gimytv.biz/';
+var APP = 'TvGimyLnch.GimyTV', PKG = 'TvGimyLnch', PORT = 8125, START = 'https://gimytv.biz/';
 var LOADER = '%LOADER%';
 // this app's webview denies storage to third-party frames; players that read localStorage (gimyai's
 // DPlayer on v.attzy.com) die without it, so give them an in-memory stand-in before their scripts run
@@ -125,23 +125,33 @@ function relaunchInDebug(cb) {
     if (!ok) { log('developer mode / host IP 127.0.0.1 not set'); return cb(false); }
     st.connecting = true; st.since = Date.now();
     var n = 0;
-    function debugLaunch() {
+    function debugLaunch(retry) {
       log('sdb debug ' + APP);
       try { shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
         var m = t.match(/port:\s*(\d+)/);
-        if (!m) { log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200)); st.connecting = false; return; }
+        if (!m) {
+          log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200));
+          if (!retry) return killThen(function () { debugLaunch(true); });
+          st.connecting = false; return;
+        }
         st.port = +m[1]; log('debug port ' + st.port);
         attach(ip || '127.0.0.1', st.port, 60);
       }); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
     }
-    (function waitClosed() { // our UI exits right after asking; sdb "debug" needs it gone
+    // our UI asks and then exits; if it is still up, close it ourselves ("0 debug" hangs on a running app)
+    function killThen(next) {
+      log('sdb kill ' + APP);
+      try { shell('0 kill ' + PKG, function (t) { return /kill|terminat|not running|fail/i.test(t); }, function (t, why) { log('kill (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 120)); setTimeout(next, 1200); }); }
+      catch (e) { log('kill exception ' + e.message); setTimeout(next, 1200); }
+    }
+    (function waitClosed() {
       try {
         tizen.application.getAppsContext(function (ctx) {
           var running = ctx.some(function (a) { return a.appId === APP; });
-          if (running && ++n < 40) return setTimeout(waitClosed, 150);
-          debugLaunch();
-        }, function (e) { log('appsContext ' + (e && e.message)); setTimeout(debugLaunch, 1500); });
-      } catch (e) { log('appsContext ' + e.message); setTimeout(debugLaunch, 1500); }
+          if (running && ++n < 20) return setTimeout(waitClosed, 150);
+          if (running) killThen(function () { debugLaunch(false); }); else debugLaunch(false);
+        }, function (e) { log('appsContext ' + (e && e.message)); setTimeout(function () { debugLaunch(false); }, 1500); });
+      } catch (e) { log('appsContext ' + e.message); setTimeout(function () { debugLaunch(false); }, 1500); }
     })();
     cb(true);
   });

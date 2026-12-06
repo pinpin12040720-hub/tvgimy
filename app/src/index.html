@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>劇迷 TV</title>
+<style>
+html,body{margin:0;width:1920px;height:1080px;background:#120a0e;color:#fff;font-family:sans-serif;overflow:hidden}
+#box{position:absolute;left:0;right:0;top:330px;text-align:center}
+img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,9,20,.35)}
+#msg{margin-top:40px;font-size:40px}
+#sub{margin-top:16px;font-size:26px;color:#aaa}
+</style></head>
+<body><div id="box"><img src="icon.png"><div id="msg">開啟中…</div><div id="sub"></div></div>
+<script>
+// 劇迷 TV: own icon on the TV's app list; opens the tvgimy TizenBrew module directly
+// (TizenBrew lets other apps launch one of its modules through app-control data "module").
+(function () {
+  var TB = 'xvvl3S1bvH.TizenBrewStandalone';
+  var MODULE = { moduleName: 'pinpin12040720-hub/tvgimy@main', moduleType: 'gh' };
+  function say(m, s) { document.getElementById('msg').textContent = m; document.getElementById('sub').textContent = s || ''; }
+  function quit() { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }
+  function go() {
+    try {
+      var ac = new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', null, null, null,
+        [new tizen.ApplicationControlData('module', [JSON.stringify(MODULE)])]);
+      tizen.application.launchAppControl(ac, TB, function () { setTimeout(quit, 2000); },
+        function (e) { say('開不了 TizenBrew', (e && e.message) + '（返回鍵離開）'); });
+    } catch (e) { say('開不了 TizenBrew', e.message + '（返回鍵離開）'); }
+  }
+  document.addEventListener('keydown', function (ev) { if (ev.keyCode === 10009 || ev.keyCode === 27) quit(); else if (ev.keyCode === 13) go(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) go(); });
+  go();
+})();
+</script></body></html>

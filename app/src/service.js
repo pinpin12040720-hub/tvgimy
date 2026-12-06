@@ -1,0 +1,146 @@
+// 劇迷 TV background service (Tizen web service, Node 16, no dependencies).
+// Same idea as TizenBrew, but standalone: relaunch our own app in debug mode through the TV's sdbd
+// (developer mode, host IP 127.0.0.1), attach to its DevTools port and run the tvgimy loader in every
+// http(s) frame, then open the site. index.html asks for this through http://127.0.0.1:8125.
+'use strict';
+var http = require('http'), net = require('net'), crypto = require('crypto'), urlm = require('url');
+var APP = 'TvGimyLnch.GimyTV', PORT = 8125, START = 'https://gimytv.biz/';
+var LOADER = '%LOADER%';
+var st = { connecting: false, attached: false, since: 0, port: 0, log: [] };
+function log(m) { st.log.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (st.log.length > 80) st.log.shift(); }
+
+function get(url, cb) { // JSON over http, cb(err, obj)
+  http.get(url, function (r) { var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { cb(null, JSON.parse(b)); } catch (e) { cb(e); } }); }).on('error', cb).setTimeout(4000, function () { this.destroy(new Error('timeout')); });
+}
+function canDebug(cb) {
+  get('http://127.0.0.1:8001/api/v2/', function (e, j) {
+    if (e || !j || !j.device) return cb(false, null);
+    var d = j.device; cb((d.developerIP === '127.0.0.1' || d.developerIP === '1.0.0.127') && d.developerMode === '1', d.ip);
+  });
+}
+
+// ---- sdb (adb protocol) shell
+function pkt(cmd, a0, a1, data) {
+  var c = Buffer.from(cmd).readUInt32LE(0), d = data ? Buffer.from(data + '\0') : Buffer.alloc(0), sum = 0, i;
+  for (i = 0; i < d.length; i++) sum = (sum + d[i]) >>> 0;
+  var b = Buffer.alloc(24 + d.length);
+  b.writeUInt32LE(c, 0); b.writeUInt32LE(a0, 4); b.writeUInt32LE(a1, 8); b.writeUInt32LE(d.length, 12); b.writeUInt32LE(sum, 16); b.writeUInt32LE((0xFFFFFFFF - c) >>> 0, 20);
+  d.copy(b, 24); return b;
+}
+function shell(cmd, onText, done) {
+  var s = net.connect(26101, '127.0.0.1'), buf = Buffer.alloc(0), text = '', fin = false;
+  function end(why) { if (fin) return; fin = true; try { s.end(); } catch (e) {} done(text, why); }
+  s.on('connect', function () { s.write(pkt('CNXN', 0x01000000, 4096, 'host::')); });
+  s.on('data', function (chunk) {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 24) {
+      var len = buf.readUInt32LE(12); if (buf.length < 24 + len) break;
+      var c = buf.toString('ascii', 0, 4), a0 = buf.readUInt32LE(4), data = buf.slice(24, 24 + len);
+      buf = buf.slice(24 + len);
+      if (c === 'CNXN') s.write(pkt('OPEN', 7, 0, 'shell:' + cmd));
+      else if (c === 'WRTE') { text += data.toString(); s.write(pkt('OKAY', 7, a0)); if (onText(text)) end('matched'); }
+      else if (c === 'CLSE') end('closed');
+    }
+  });
+  s.on('error', function (e) { log('sdb ' + e.message); end('error'); });
+  s.on('close', function () { end('socket closed'); });
+  setTimeout(function () { end('timeout'); }, 20000);
+}
+
+// ---- minimal WebSocket client (DevTools)
+function wsConnect(url, onOpen, onMsg, onClose) {
+  var u = urlm.parse(url), key = crypto.randomBytes(16).toString('base64');
+  var req = http.request({ host: u.hostname, port: u.port, path: u.path, headers: { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': key } });
+  req.on('error', function (e) { log('ws ' + e.message); onClose(); });
+  req.on('upgrade', function (res, sock, head) {
+    var buf = head && head.length ? head : Buffer.alloc(0), frags = [], closed = false;
+    function send(str) {
+      var p = Buffer.from(str), mask = crypto.randomBytes(4), h, i;
+      if (p.length < 126) h = Buffer.from([0x81, 0x80 | p.length]);
+      else if (p.length < 65536) { h = Buffer.alloc(4); h[0] = 0x81; h[1] = 0x80 | 126; h.writeUInt16BE(p.length, 2); }
+      else { h = Buffer.alloc(10); h[0] = 0x81; h[1] = 0x80 | 127; h.writeBigUInt64BE(BigInt(p.length), 2); }
+      for (i = 0; i < p.length; i++) p[i] ^= mask[i & 3];
+      sock.write(Buffer.concat([h, mask, p]));
+    }
+    function parse() {
+      while (buf.length >= 2) {
+        var b0 = buf[0], b1 = buf[1], len = b1 & 127, off = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+        var mk = null; if (b1 & 128) { if (buf.length < off + 4) return; mk = buf.slice(off, off + 4); off += 4; }
+        if (buf.length < off + len) return;
+        var p = Buffer.from(buf.slice(off, off + len)); buf = buf.slice(off + len);
+        if (mk) for (var i = 0; i < p.length; i++) p[i] ^= mk[i & 3];
+        var op = b0 & 15;
+        if (op === 8) { sock.end(); return; }
+        if (op === 9) { var pong = Buffer.from([0x8A, 0x80, 0, 0, 0, 0]); sock.write(pong); continue; }
+        if (op === 0 || op === 1 || op === 2) { frags.push(p); if (b0 & 128) { var m = Buffer.concat(frags).toString(); frags = []; try { onMsg(JSON.parse(m)); } catch (e) { log('msg ' + e.message); } } }
+      }
+    }
+    sock.on('data', function (d) { buf = Buffer.concat([buf, d]); parse(); });
+    sock.on('close', function () { if (!closed) { closed = true; onClose(); } });
+    sock.on('error', function () {});
+    onOpen(send); parse();
+  });
+  req.end();
+}
+
+function attach(host, port, tries) {
+  get('http://' + host + ':' + port + '/json', function (e, list) {
+    var pg = !e && list && (list.filter(function (t) { return t.type === 'page'; })[0] || list[0]);
+    if (!pg) { if (tries > 0) return setTimeout(function () { attach(host, port, tries - 1); }, 150); log('no devtools page'); st.connecting = false; return; }
+    var id = 0, send = null, navigated = false;
+    function call(m, p) { send(JSON.stringify({ id: ++id, method: m, params: p || {} })); }
+    wsConnect(pg.webSocketDebuggerUrl, function (s) {
+      send = s; st.attached = true; st.connecting = false; st.since = Date.now();
+      log('attached ' + host + ':' + port);
+      call('Runtime.enable'); call('Page.enable');
+    }, function (msg) {
+      if (msg.method === 'Runtime.executionContextCreated') {
+        var c = msg.params.context, o = c.origin || '';
+        if (/^https?:/.test(o)) call('Runtime.evaluate', { expression: LOADER, contextId: c.id });
+        else if (!navigated && /^file:/.test(o) && (!c.auxData || c.auxData.isDefault)) {
+          navigated = true; log('open ' + START);
+          call('Runtime.evaluate', { expression: 'window.__tvgimyAttached=1;location.href=' + JSON.stringify(START), contextId: c.id });
+        }
+      }
+    }, function () { log('detached'); st.attached = false; st.connecting = false; });
+  });
+}
+
+function relaunchInDebug(cb) {
+  canDebug(function (ok, ip) {
+    if (!ok) { log('developer mode / host IP 127.0.0.1 not set'); return cb(false); }
+    st.connecting = true; st.since = Date.now();
+    var n = 0;
+    (function waitClosed() { // our UI exits right after asking; sdb "debug" needs it gone
+      tizen.application.getAppsContext(function (ctx) {
+        var running = ctx.some(function (a) { return a.appId === APP; });
+        if (running && ++n < 40) return setTimeout(waitClosed, 150);
+        shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
+          var m = t.match(/port:\s*(\d+)/);
+          if (!m) { log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200)); st.connecting = false; return; }
+          st.port = +m[1]; log('debug port ' + st.port);
+          attach(ip || '127.0.0.1', st.port, 60);
+        });
+      }, function () { setTimeout(waitClosed, 300); });
+    })();
+    cb(true);
+  });
+}
+
+http.createServer(function (q, r) {
+  r.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+  var p = urlm.parse(q.url, true);
+  if (p.pathname === '/launch') {
+    if (st.connecting && Date.now() - st.since < 30000) return r.end(JSON.stringify({ ok: true, busy: true }));
+    if (p.query.start && /^https:\/\//.test(p.query.start)) START = p.query.start;
+    relaunchInDebug(function (ok) { r.end(JSON.stringify({ ok: ok })); });
+  } else r.end(JSON.stringify({ connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
+}).on('error', function (e) { log('http ' + e.message); }).listen(PORT, '0.0.0.0');
+log('service up');
+
+module.exports.onStart = function () {};
+module.exports.onRequest = function () {};
+module.exports.onExit = function () {};
+module.exports._attach = attach; module.exports._st = st;

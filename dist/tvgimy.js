@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.1';
+  var VERSION = '0.3.2';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -1316,6 +1316,7 @@
         if (onPlayPage() && Date.now() - backArm > 2500) { backArm = Date.now(); toast('再按一次返回 回上一頁'); return true; }
         backArm = 0;
         if (history.length > 1) { history.back(); return true; }
+        try { if (window.tizen && tizen.application) { tizen.application.getCurrentApplication().exit(); return true; } } catch (e) {}
         return false;
     }
     if (k >= 37 && k <= 40) {
@@ -1371,15 +1372,6 @@
       }, 500);
       pushRecent(location.href.split('#')[0]);
       syncTab();
-      // opened by the 劇迷 TV launcher: it set TizenBrew's auto-launch module to us for this one start, clear it
-      try {
-        if (!sessionStorage.getItem('tvgimy.alc')) {
-          sessionStorage.setItem('tvgimy.alc', '1');
-          var ws = new WebSocket('ws://127.0.0.1:8081');
-          ws.onopen = function () { ws.send(JSON.stringify({ type: 10, payload: { action: 'autolaunch', module: '' } })); setTimeout(function () { try { ws.close(); } catch (e) {} }, 500); };
-          ws.onerror = function () {};
-        }
-      } catch (e) {}
       if (store.get('mode', 'focus') === 'cursor') { state.mode = 'cursor'; cursorShow(true); drawRing(); }
       if (Date.now() - store.get('fsNext', 0) < 120000) { store.set('fsNext', 0); restoreFs(); }
     }

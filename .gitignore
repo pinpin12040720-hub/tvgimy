@@ -1,3 +1,4 @@
 evidence/
 *.har
 reports/
+app/build/

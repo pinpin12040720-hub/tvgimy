@@ -9,22 +9,47 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
 </style></head>
 <body><div id="box"><img src="icon.png"><div id="msg">開啟中…</div><div id="sub"></div></div>
 <script>
-// 劇迷 TV: own icon on the TV's app list; opens the tvgimy TizenBrew module directly
-// (TizenBrew lets other apps launch one of its modules through app-control data "module").
+// 劇迷 TV: own icon on the TV's app list; opens the tvgimy TizenBrew module directly.
+// TizenBrew's app-control "module" data is unusable here (the TV puts its own keys first and TizenBrew
+// reads only data[0]; it would also stick in the service's memory until a cold boot), so: set
+// TizenBrew's auto-launch module for this one start, launch TizenBrew, then clear it again
+// (the module also clears it as soon as it loads).
 (function () {
-  var TB = 'xvvl3S1bvH.TizenBrewStandalone';
-  var MODULE = { moduleName: 'pinpin12040720-hub/tvgimy@main', moduleType: 'gh' };
+  var TB = 'xvvl3S1bvH.TizenBrewStandalone', SVC = 'xvvl3S1bvH.StandaloneService';
+  var MOD = 'gh/pinpin12040720-hub/tvgimy@main', WS = 'ws://127.0.0.1:8081';
   function say(m, s) { document.getElementById('msg').textContent = m; document.getElementById('sub').textContent = s || ''; }
   function quit() { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }
-  function go() {
+  function wsSend(msg, cb) {
+    var done = false; function fin(ok) { if (!done) { done = true; cb(ok); } }
     try {
-      var ac = new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', null, null, null,
-        [new tizen.ApplicationControlData('module', [JSON.stringify(MODULE)])]);
-      tizen.application.launchAppControl(ac, TB, function () { setTimeout(quit, 2000); },
-        function (e) { say('開不了 TizenBrew', (e && e.message) + '（返回鍵離開）'); });
-    } catch (e) { say('開不了 TizenBrew', e.message + '（返回鍵離開）'); }
+      var w = new WebSocket(WS);
+      w.onopen = function () { w.send(JSON.stringify(msg)); setTimeout(function () { try { w.close(); } catch (e) {} fin(true); }, 300); };
+      w.onerror = function () { fin(false); };
+      setTimeout(function () { fin(false); }, 2500);
+    } catch (e) { fin(false); }
   }
-  document.addEventListener('keydown', function (ev) { if (ev.keyCode === 10009 || ev.keyCode === 27) quit(); else if (ev.keyCode === 13) go(); });
+  function retry(msg, n, cb) { wsSend(msg, function (ok) { if (ok || n <= 0) cb(ok); else setTimeout(function () { retry(msg, n - 1, cb); }, 700); }); }
+  function autolaunch(m, cb) { retry({ type: 10, payload: { action: 'autolaunch', module: m } }, 0, cb); }
+  var busy = false;
+  function launchTB() {
+    try {
+      tizen.application.launch(TB, function () {
+        // background-support: clear the auto-launch again once TizenBrew has started the module
+        setTimeout(function () { autolaunch('', function () { busy = false; quit(); }); }, 25000);
+      }, function (e) { busy = false; say('開不了 TizenBrew', (e && e.message) + '（OK 重試　返回 離開）'); });
+    } catch (e) { busy = false; say('開不了 TizenBrew', e.message + '（OK 重試　返回 離開）'); }
+  }
+  function go() {
+    if (busy) return; busy = true; say('開啟中…');
+    autolaunch(MOD, function (ok) {
+      if (ok) { launchTB(); return; }
+      // TizenBrew's service is not up yet (TV just booted): start it, then try again
+      say('開啟中…', '啟動 TizenBrew 服務');
+      try { tizen.application.launchAppControl(new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), SVC, null, null); } catch (e) {}
+      retry({ type: 10, payload: { action: 'autolaunch', module: MOD } }, 14, function () { launchTB(); });
+    });
+  }
+  document.addEventListener('keydown', function (ev) { if (ev.keyCode === 10009 || ev.keyCode === 27) quit(); else if (ev.keyCode === 13) { busy = false; go(); } });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) go(); });
   go();
 })();

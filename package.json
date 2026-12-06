@@ -1,7 +1,7 @@
 {
   "name": "tvgimy",
   "appName": "TV 劇迷瀏覽",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Remote-friendly ad-filtered viewer for gimytv.biz / gimyai.tw on Samsung Tizen (TizenBrew mods module)",
   "packageType": "mods",
   "websiteURL": "https://gimytv.biz/",

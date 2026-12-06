@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="https://github.com/pinpin12040720-hub/tvgimy" version="2.0.7" viewmodes="maximized">
+<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="https://github.com/pinpin12040720-hub/tvgimy" version="2.0.8" viewmodes="maximized">
     <access origin="*" subdomains="true"></access>
     <tizen:application id="TvGimyLnch.GimyTV" package="TvGimyLnch" required_version="3.0"/>
     <content src="index.html"/>
@@ -15,7 +15,7 @@
     <tizen:privilege name="http://tizen.org/privilege/application.info"/>
     <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
     <tizen:profile name="tv-samsung"/>
-    <tizen:service id="TvGimyLnch.Svc">
+    <tizen:service id="TvGimyLnch.Svc" auto-restart="true" on-boot="true">
         <tizen:content src="service.js"/>
         <tizen:name>GimyTVService</tizen:name>
         <tizen:description>劇迷 TV injector</tizen:description>

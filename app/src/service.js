@@ -6,6 +6,9 @@
 var http = require('http'), net = require('net'), crypto = require('crypto'), urlm = require('url');
 var APP = 'TvGimyLnch.GimyTV', PORT = 8125, START = 'https://gimytv.biz/';
 var LOADER = '%LOADER%';
+// this app's webview denies storage to third-party frames; players that read localStorage (gimyai's
+// DPlayer on v.attzy.com) die without it, so give them an in-memory stand-in before their scripts run
+var STORAGE_SHIM = "(function(){['localStorage','sessionStorage'].forEach(function(n){try{window[n].length;return}catch(e){}var m={},S={getItem:function(k){return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null},setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}},key:function(i){return Object.keys(m)[i]||null}};Object.defineProperty(S,'length',{get:function(){return Object.keys(m).length}});try{Object.defineProperty(window,n,{configurable:true,get:function(){return S}})}catch(e){}})})()";
 // Tizen's wrt-service is Node 4.4: no Buffer.from/alloc, no BigInt
 function bfrom(x) { return new Buffer(x); }
 function balloc(n) { var b = new Buffer(n); b.fill(0); return b; }
@@ -102,6 +105,7 @@ function attach(host, port, tries) {
       send = s; st.attached = true; st.connecting = false; st.since = Date.now();
       log('attached ' + host + ':' + port);
       call('Runtime.enable'); call('Page.enable');
+      call('Page.addScriptToEvaluateOnNewDocument', { source: STORAGE_SHIM }); // before any page script
     }, function (msg) {
       if (msg.method === 'Runtime.executionContextCreated') {
         var c = msg.params.context, o = c.origin || '';

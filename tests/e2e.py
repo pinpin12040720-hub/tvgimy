@@ -167,8 +167,9 @@ with sync_playwright() as p:
 
     # 3. Enter on a detail card -> same-site detail page, no foreign nav
     detail_re = r"/(voddetail|detail)/\d+"
-    href = page.evaluate("""(p)=>{const re=new RegExp(p);const a=[...document.querySelectorAll('a[href]')].find(x=>re.test(x.getAttribute('href'))&&x.getBoundingClientRect().width>40);
-        if(!a) return null; a.scrollIntoView({block:'center'}); return a.href}""", detail_re)
+    CARD = int(sys.argv[sys.argv.index("--card") + 1]) if "--card" in sys.argv else 0  # skip cards whose video source is down
+    href = page.evaluate("""([p,n])=>{const re=new RegExp(p);const a=[...document.querySelectorAll('a[href]')].filter(x=>re.test(x.getAttribute('href'))&&x.getBoundingClientRect().width>40)[n];
+        if(!a) return null; a.scrollIntoView({block:'center'}); return a.href}""", [detail_re, CARD])
     # bring module focus onto it with arrows from nearest: simplest is to call moveFocus until focus==a (bounded)
     ok = False
     if href:
@@ -432,6 +433,77 @@ with sync_playwright() as p:
                 time.sleep(4)
                 hs = page.evaluate("()=>window.__tvgimy.hist()")
                 check("finished_episode_marked_done", any(h["u"] == u0.split("#")[0] and h["done"] and h.get("nx") for h in hs), hs[:2])
+                # 0.3.0: one show's binge keeps the other shows; per-site stores merge; old near-end entries count as watched
+                r = page.evaluate("""()=>{const T=window.__tvgimy._x,now=Date.now();
+                  const a=[];for(let i=1;i<=20;i++)a.push({u:'https://x.biz/video/1-'+i+'.html',t:'A '+i,p:600,d:2800,at:now-i*1000});
+                  a.push({u:'https://x.biz/video/2-5.html',t:'B 5',p:600,d:2800,at:now-99999});
+                  const pr=T.histPrune(a.slice());
+                  const m=T.merge.hist([{u:'https://x.biz/video/3-1.html',p:50,d:2800,at:now}],[{u:'https://y.tw/play/4-1-1.html',p:70,d:2800,at:now-5}]);
+                  return {b:pr.some(h=>h.u.indexOf('/2-5')>0),a:pr.filter(h=>h.u.indexOf('/1-')>0).length,m:m.length}}""")
+                check("hist_keeps_other_shows", r["b"] and r["a"] == 3, r)
+                check("hist_merges_across_sites", r["m"] == 2, r)
+                r = page.evaluate("""()=>{const k='tvgimy.hist',old=localStorage.getItem(k);
+                  localStorage.setItem(k,JSON.stringify([{u:'https://x.biz/video/9-38.html',t:'C 38',p:2630,d:2804,at:Date.now(),done:false}]));
+                  const h=window.__tvgimy._x.histShows()[0];localStorage.setItem(k,old);return h}""")
+                check("old_near_end_counts_as_watched", r and r["done"] and r["nx"] == "https://x.biz/video/9-39.html", r)
+                # intro skip: mark 1:30 for this show, reopen, play from the start → jumps to 1:30
+                try: page.evaluate("()=>window.__tvgimy.setFs(false)")
+                except Exception: pass
+                def reopen_at(t, always=False):
+                    page.evaluate("()=>addEventListener('beforeunload',()=>{const u=location.href.split('#')[0],a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(h=>h.u!==u)))})")
+                    page.reload(wait_until="domcontentloaded"); time.sleep(3); tvkey(page, 415)
+                    for _ in range(20):
+                        if vframe(): break
+                        time.sleep(1)
+                    time.sleep(1)
+                    # only pull it back if the site's player restored a later spot (the module may already have skipped)
+                    try: vframe().evaluate("([t,a])=>{const v=document.querySelector('video');if(a||v.currentTime>30&&v.currentTime<80||v.currentTime>100)v.currentTime=t;v.play()}", [t, always])
+                    except Exception as e: print("DIAG reopen", e)
+                def vt():
+                    try: return vframe().evaluate("()=>document.querySelector('video').currentTime")
+                    except Exception: return -1
+                page.evaluate("()=>{window.__tvgimy.skipSet({i:90,is:0,o:null});localStorage.setItem('tvgimy.autoskip','true')}")
+                reopen_at(2); t3 = -1
+                for _ in range(20):
+                    time.sleep(0.5); t3 = vt()
+                    if t3 >= 85: break
+                page.screenshot(path=f"{out}/7a_intro_skipped.png")
+                check("intro_auto_skipped", t3 >= 85 and page.evaluate("()=>window.__tvgimy.introDone()"), {"t": t3, "log": page.evaluate("()=>JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-4).map(e=>e.type+' '+e.detail)")})
+                if t3 < 85: print("DIAG intro", page.evaluate("()=>({skip:window.__tvgimy.skip(),done:window.__tvgimy.introDone(),vs:window.__tvgimy.vs(),as:localStorage.getItem('tvgimy.autoskip'),u:location.href,log:JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-14).map(e=>e.type+' '+e.detail)})"), flush=True)
+                page.evaluate("()=>localStorage.setItem('tvgimy.autoskip','false')")
+                reopen_at(2, True); pill = False
+                for _ in range(16):
+                    time.sleep(0.5)
+                    if page.evaluate("()=>!!document.getElementById('tvgimy-skip')"): pill = True; break
+                page.screenshot(path=f"{out}/7b_skip_pill.png")
+                short_enter(page); t4 = -1
+                for _ in range(12):
+                    time.sleep(0.5); t4 = vt()
+                    if t4 >= 85: break
+                check("skip_intro_button_ok", pill and t4 >= 85, {"pill": pill, "t": t4})
+                if not pill: print("DIAG pill", page.evaluate("()=>({skip:window.__tvgimy.skip(),done:window.__tvgimy.introDone(),vs:window.__tvgimy.vs(),as:localStorage.getItem('tvgimy.autoskip'),log:JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-8).map(e=>e.type+' '+e.detail)})"), flush=True)
+                # learn the intro from ▶▶ presses in fullscreen
+                page.evaluate("()=>{window.__tvgimy.skipSet({i:null,is:null,o:null});localStorage.setItem('tvgimy.autoskip','true')}")
+                reopen_at(3, True); time.sleep(2)
+                page.evaluate("()=>window.__tvgimy.setFs(true)"); time.sleep(1)
+                for _ in range(5): page.keyboard.press("ArrowRight"); time.sleep(0.25)
+                time.sleep(6)
+                sk = page.evaluate("()=>window.__tvgimy.skip()")
+                page.screenshot(path=f"{out}/7c_intro_learned.png")
+                check("intro_learned_from_seeks", sk and 35 <= (sk.get("i") or 0) <= 75 and sk.get("is") == 0, sk)
+                # 下一集 in the credits → remembers the outro, episode counts as watched
+                u5 = page.url.split("#")[0]
+                try: vframe().evaluate("()=>{const v=document.querySelector('video');v.currentTime=v.duration-150;v.play()}")
+                except Exception: pass
+                time.sleep(3)
+                nx2 = page.evaluate("()=>window.__tvgimy.epLink(1)")
+                if nx2:
+                    page.evaluate("()=>window.__tvgimy.goEp(1)")
+                    wait_nav(page, lambda u: u.split("#")[0] == nx2.split("#")[0], 20); time.sleep(2)
+                    r = page.evaluate("(u)=>{const s=JSON.parse(localStorage.getItem('tvgimy.skip')||'{}'),h=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]').find(x=>x.u===u);return {skip:s,h:h}}", u5)
+                    ok = any(abs((v.get("o") or 0) - 150) < 15 for v in r["skip"].values()) and r["h"] and r["h"]["done"]
+                    check("outro_learned_from_next", ok, r)
+                page.evaluate("()=>{localStorage.removeItem('tvgimy.skip');localStorage.removeItem('tvgimy.autoskip');window.__tvgimy.setFs(false)}")
                 try: page.evaluate("()=>window.__tvgimy.setFs(false)")
                 except Exception: pass
         else:

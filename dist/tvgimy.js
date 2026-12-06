@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.2.9';
+  var VERSION = '0.3.0';
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config
@@ -713,6 +713,7 @@
     { id: 'prev', label: function () { return '|◀ 上一集'; }, run: function () { goEp(-1); } },
     { id: 'next', label: function () { return '下一集 ▶|'; }, run: function () { goEp(1); } },
     { id: 'cur', label: function () { return state.mode === 'cursor' ? '關閉游標' : '游標'; }, run: function () { var m = state.mode === 'cursor' ? 'focus' : 'cursor'; hideOsd(); setMode(m); } },
+    { id: 'mark', label: function () { return curT() < (vs.d || 0) / 2 ? '⏭ 片頭到這' : '⏭ 片尾從這'; }, run: function () { markHere(); } },
     { id: 'fav', label: function () { return favIndex(location.href) >= 0 ? '★ 已收藏' : '☆ 收藏'; }, run: function () { toggleFav(); } },
     { id: 'exit', label: function () { return '離開全螢幕'; }, run: function () { setFs(false); } }
   ];
@@ -722,7 +723,9 @@
     return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (sec < 10 ? '0' : '') + sec;
   }
   // ---- watch history: remember where each play page was left, resume there next time
-  var HIST_MAX = 20, histSaved = 0, resumed = false;
+  // kept per show: the latest 3 episodes of each of the last 40 shows (a binge of one show no longer
+  // pushes the other shows out of 繼續觀看)
+  var HIST_SHOWS = 40, HIST_PER_SHOW = 3, histSaved = 0, resumed = false;
   function pageUrl() { return location.href.split('#')[0]; }
   // 「兩京十五日線上看2 - Gimy」→「兩京十五日 第2集」、「謊言2026 第02集 線上看」→「謊言2026 第02集」
   function pageTitle() {
@@ -733,29 +736,58 @@
   }
   // one row per show (Netflix-style): /video/106954-2.html and /play/926119-1-2.html → the show id
   function seriesKey(u) { var m = String(u).match(/^https?:\/\/([^\/]+)\/(?:video|play|vod)\/(\d+)/); return m ? m[1] + ':' + m[2] : u; }
-  function histShows() { var seen = {}; return store.get('hist', []).filter(function (h) { var k = seriesKey(h.u); if (seen[k]) return false; seen[k] = 1; return true; }); }
+  function histShows() {
+    var seen = {};
+    return store.get('hist', []).filter(function (h) { var k = seriesKey(h.u); if (seen[k]) return false; seen[k] = 1; return true; })
+      .map(function (h) { // saved before 0.3.0 (watched to the end song but not marked): count it now
+        if (h.done || !isDone(h.p, h.d, seriesKey(h.u))) return h;
+        var m = h.u.match(/^(.*?)(\d+)(\.html?)$/), c = {}, f; for (f in h) c[f] = h[f];
+        c.done = true; c.nx = m ? m[1] + (parseInt(m[2], 10) + 1) + m[3] : null; return c;
+      });
+  }
+  function histPrune(a) {
+    var del = store.get('histDel', {}), per = {}, shows = 0;
+    a.sort(function (x, y) { return y.at - x.at; });
+    return a.filter(function (h) {
+      var k = seriesKey(h.u);
+      if (del[k] && del[k] >= h.at) return false;
+      if (!per[k]) { if (shows >= HIST_SHOWS) return false; shows++; per[k] = 0; }
+      return ++per[k] <= HIST_PER_SHOW;
+    });
+  }
+  // ---- intro / outro per show (Netflix 「跳過片頭」): {i: intro end (s), is: intro start, o: outro length before the end (s)}
+  function skipGet(k) { return store.get('skip', {})[k || seriesKey(pageUrl())] || null; }
+  function skipSet(patch, k) {
+    var all = store.get('skip', {}); k = k || seriesKey(pageUrl());
+    var m = all[k] || {}; for (var f in patch) { if (patch[f] === null) delete m[f]; else m[f] = patch[f]; }
+    m.at = Date.now(); all[k] = m; store.set('skip', all);
+  }
+  // seconds before the end where the episode counts as watched: the show's outro mark, else the credits
+  // guess (7 % of the length, 90–240 s: people stop at the end song, the site may cut it short)
+  function outroLen(d, k) { var m = skipGet(k); return m && m.o ? m.o : Math.max(90, Math.min(240, d * 0.07)); }
+  function isDone(t, d, k) { return d > 0 && t >= d - outroLen(d, k); }
   function histGo(h) { nav(h.done && h.nx ? h.nx : h.u); }
   function histGet(u) { var a = store.get('hist', []); for (var i = 0; i < a.length; i++) if (a[i].u === u) return a[i]; return null; }
-  function histSave(force) {
+  function histSave(force, force2) {
     if (!vs.d || vs.d < 120) return; // ads, previews
     var now = Date.now();
     if (!force && now - histSaved < 5000) return;
     var t = curT(); if (t < 5) return; // never overwrite progress with a fresh 0:00 load
     histSaved = now;
     var u = pageUrl(), old = histGet(u);
-    if (old && old.done && t < 90 && now - old.at < 180000) return; // the player looped back after the end
+    if (old && old.done && !force2 && t < 90 && now - old.at < 180000) return; // the player looped back after the end
     var a = store.get('hist', []).filter(function (x) { return x.u !== u; });
-    var done = t > vs.d - 90;
+    var done = !!force2 || isDone(t, vs.d) || !!(old && old.done && t >= old.p - 30); // force2: 下一集 pressed = watched
     a.unshift({ u: u, t: pageTitle(), p: Math.floor(t), d: Math.floor(vs.d), at: now, done: done, nx: done ? epLink(1) : null });
-    store.set('hist', a.slice(0, HIST_MAX));
+    store.set('hist', histPrune(a));
   }
   function maybeResume(s) {
     if (resumed || !s.d || s.d < 120) return;
     resumed = true;
     var h = histGet(pageUrl());
-    if (!h || h.done || h.p < 30 || h.p > s.d - 90 || s.t > h.p - 10) return;
+    if (!h || h.done || h.p < 30 || isDone(h.p, s.d) || s.t > h.p - 10) return;
     video('seekTo', h.p);
-    vs.t = h.p; vs.at = Date.now();
+    vs.t = h.p; vs.at = Date.now(); introDone = true;
     toast('▶ 接續上次進度 ' + fmtT(h.p) + '　（◀ 可快退回頭）', 5000);
     log('resume', h.p + '/' + s.d);
   }
@@ -793,17 +825,74 @@
     vs = s;
     if (!restartDone && s.d > 120 && playMs < 15000) {
       var hd = histGet(pageUrl());
-      if (hd && hd.done && s.t > s.d - 90) { restartDone = true; video('seekTo', 0); toast('這集已看完，從頭播放', 3000); log('restart', ''); return; }
+      if (hd && hd.done && isDone(s.t, s.d)) { restartDone = true; video('seekTo', 0); toast('這集已看完，從頭播放', 3000); log('restart', ''); return; }
     }
     histSave(s.p || s.e);
+    introCheck(s);
     // players often loop or never fire 'ended' (HLS): treat the last seconds as the end
-    // countdown over the last 10 s, so it reaches 0 together with the site's own auto-next (if any)
-    if (s.d > 120 && playMs >= 15000 && (s.e || (!s.p && s.t >= s.d - 10))) startNextCd(); // short = pre-roll ad
+    // countdown over the last 10 s (or from the show's outro mark), so it reaches 0 together with the
+    // site's own auto-next (if any)
+    var mk = skipGet(), cdAt = mk && mk.o ? mk.o : 10;
+    if (s.d > 120 && playMs >= 15000 && (s.e || (!s.p && s.t >= s.d - cdAt))) startNextCd(); // short = pre-roll ad
     // cancelled: stop just before the end, otherwise the site's own auto-next would still jump
     if (cdDismissed && !s.p && s.d > 120 && s.t >= s.d - 1.2 - 0.6 * (s.r || 1)) video('pause');
-    else if (cdDismissed && s.d && s.t < s.d - 30) cdDismissed = false; // rewound / looped: the next end counts again
+    else if (cdDismissed && s.d && s.t < s.d - cdAt - 20) cdDismissed = false; // rewound / looped: the next end counts again
     if (osd.on) paintOsd();
     if (s.p && osd.on) armOsd(); // paused: keep it up
+  }
+  // intro: auto-skip once per page (or a 「跳過片頭」 pill that takes OK, if auto is off)
+  var introDone = false, skipPill = null;
+  function introCheck(s) {
+    var m = skipGet();
+    if (!m || !m.i || introDone || s.d < 120) { if (skipPill && (!m || s.t >= (m && m.i || 0))) hidePill(); return; }
+    var is = m.is || 0;
+    if (s.t < is || s.t >= m.i - 3) { if (skipPill) hidePill(); if (s.t >= m.i - 3 && playMs > 5000) { introDone = true; log('intro-past', Math.round(s.t)); } return; } // watched past it
+    if (s.p) return;
+    if (store.get('autoskip', true)) { skipIntro(); return; }
+    if (!skipPill) {
+      skipPill = document.createElement('div'); skipPill.id = 'tvgimy-skip';
+      skipPill.style.cssText = 'position:fixed;right:60px;bottom:120px;z-index:2147483647;background:rgba(20,20,20,.9);color:#fff;font:28px/1.4 sans-serif;padding:16px 28px;border-radius:8px;border:2px solid #fff';
+      skipPill.textContent = '⏭ 跳過片頭（OK）';
+      document.body.appendChild(skipPill);
+    }
+  }
+  function hidePill() { if (skipPill) { try { skipPill.parentNode.removeChild(skipPill); } catch (e) {} skipPill = null; } }
+  function skipIntro() {
+    var m = skipGet(); if (!m || !m.i) return;
+    introDone = true; hidePill(); stopNextCd();
+    video('seekTo', m.i); vs.t = m.i; vs.at = Date.now();
+    toast('⏭ 已跳過片頭 → ' + fmtT(m.i) + '　（◀ 可倒回）', 3500); log('skipintro', m.i);
+  }
+  // learn the intro from the remote: forward seeks that start in the first 5 minutes and settle by 7 min
+  var learn = null;
+  function learnSeek(from, to) {
+    if (!vs.d || vs.d < 600 || skipGet() && skipGet().i) { learn = null; return; }
+    if (!learn) { if (from > 300) return; learn = { from: from }; }
+    learn.to = to; clearTimeout(learn.tm);
+    learn.tm = setTimeout(function () {
+      var L = learn; learn = null;
+      if (!L || L.to - L.from < 20 || L.to > 420 || L.to < 30) return;
+      skipSet({ i: Math.round(L.to), is: L.from < 30 ? 0 : Math.round(L.from) });
+      introDone = true;
+      toast('已記住本劇片頭到 ' + fmtT(L.to) + '，下一集起自動跳過（選單可改）', 5000); log('learnintro', L.from + '→' + L.to);
+    }, 4000);
+  }
+  // 下一集 pressed in the credits: remember where this show's outro starts
+  function learnOutro() {
+    if (!vs.d || vs.d < 600) return;
+    var t = curT(), rem = vs.d - t, m = skipGet();
+    if (m && m.o) return;
+    if (rem >= 30 && rem <= 300 && t > vs.d * 0.8) { skipSet({ o: Math.round(rem) }); log('learnoutro', Math.round(rem)); }
+  }
+  function markHere() {
+    var t = curT(), d = vs.d;
+    if (!d) { toast('影片還沒開始'); return; }
+    if (t < d / 2) { skipSet({ i: Math.round(t), is: null }); introDone = true; toast('本劇片頭設為到 ' + fmtT(t) + '，之後自動跳過', 4000); }
+    else { skipSet({ o: Math.round(d - t) }); toast('本劇片尾設為從剩 ' + fmtT(d - t) + ' 開始（到這裡就倒數下一集）', 4000); }
+  }
+  function skipDesc(m) {
+    if (!m) return '未設定';
+    return [m.i ? '片頭 ' + fmtT(m.is || 0) + '–' + fmtT(m.i) : '', m.o ? '片尾 剩 ' + fmtT(m.o) : ''].filter(Boolean).join('　') || '未設定';
   }
   function curT() { return vs.p ? vs.t : vs.t + (Date.now() - vs.at) / 1000 * (vs.r || 1); }
   function paintOsd() {
@@ -858,7 +947,7 @@
     var step = osd.seekN > 12 ? 60 : osd.seekN > 4 ? 30 : 10;
     var dv = sec < 0 ? -step : step;
     video('seek', dv);
-    var t = curT() + dv; vs.t = Math.max(0, vs.d ? Math.min(vs.d - 1, t) : t); vs.at = now;
+    var t0 = curT(), t = t0 + dv; if (dv > 0) learnSeek(t0, t); else learn = null; vs.t = Math.max(0, vs.d ? Math.min(vs.d - 1, t) : t); vs.at = now;
     showOsd(osd.on ? osd.row : 'bar');
   }
   // episode links: same URL with the last number ±1 (…/105741-12.html → …-13.html)
@@ -874,6 +963,7 @@
     var u = epLink(delta);
     if (!u) { toast(delta > 0 ? '沒有下一集' : '沒有上一集'); return; }
     toast(delta > 0 ? '下一集…' : '上一集…');
+    if (delta > 0) { learnOutro(); histSave(true, true); }
     store.set('fsNext', Date.now());
     nav(u);
   }
@@ -956,8 +1046,19 @@
       var hs = store.get('hist', []);
       ui.menu.appendChild(el('h2', {}, '繼續觀看（OK 開啟　◀ 刪除　返回 上一層）'));
       hs = histShows();
-      menuItems = hs.map(function (h) { return { label: '▶ ' + histLabel(h), act: function () { closeMenu(); histGo(h); }, del: function () { var k = seriesKey(h.u); store.set('hist', store.get('hist', []).filter(function (x) { return seriesKey(x.u) !== k; })); toast('已從觀看紀錄移除'); } }; });
+      menuItems = hs.map(function (h) { return { label: '▶ ' + histLabel(h), act: function () { closeMenu(); histGo(h); }, del: function () { var k = seriesKey(h.u), dl = store.get('histDel', {}); dl[k] = Date.now(); store.set('histDel', dl); store.set('hist', store.get('hist', []).filter(function (x) { return seriesKey(x.u) !== k; })); toast('已從觀看紀錄移除'); } }; });
       if (!menuItems.length) menuItems.push({ label: '（還沒有觀看紀錄）', act: function () { openMenu('main'); } });
+      paintItems(); return;
+    }
+    if (menuView === 'skip') {
+      var sm = skipGet();
+      ui.menu.appendChild(el('h2', {}, '跳過片頭／片尾（本劇）：' + skipDesc(sm)));
+      menuItems = [
+        { label: '片頭／片尾：' + (store.get('autoskip', true) ? '自動跳過' : '顯示「跳過片頭」按鈕（OK 跳）'), act: function () { store.set('autoskip', !store.get('autoskip', true)); renderMenu(); } },
+        { label: '把目前位置設為' + (curT() < (vs.d || 0) / 2 ? '片頭結束' : '片尾開始'), act: function () { markHere(); renderMenu(); } },
+        { label: '清除片頭', act: function () { skipSet({ i: null, is: null }); toast('已清除本劇片頭'); renderMenu(); } },
+        { label: '清除片尾', act: function () { skipSet({ o: null }); toast('已清除本劇片尾'); renderMenu(); } }
+      ];
       paintItems(); return;
     }
     if (menuView === 'speed') {
@@ -974,6 +1075,7 @@
     menuItems.push({ label: '我的最愛（' + store.get('fav', []).length + '）…', act: function () { openMenu('fav'); } });
     menuItems.push({ label: isFav ? '☆ 從我的最愛移除這頁' : '★ 加入我的最愛', act: function () { toggleFav(); renderMenu(); } });
     menuItems.push({ label: '播放倍速：' + store.get('rate', 1) + 'x …', act: function () { openMenu('speed'); } });
+    if (onPlayPage()) menuItems.push({ label: '跳過片頭／片尾：' + skipDesc(skipGet()) + ' …', act: function () { openMenu('skip'); } });
     menuItems.push({ label: '＋ 新分頁', act: function () { newTab(siteHome()); } });
     HOME_SITES.forEach(function (s) { menuItems.push({ label: '前往 ' + s.name, act: function () { nav(s.url); } }); });
     store.get('recent', []).slice(0, 3).forEach(function (u) { menuItems.push({ label: '最近：' + u.replace(/^https?:\/\//, '').slice(0, 40), act: function () { nav(u); } }); });
@@ -1040,7 +1142,14 @@
     return true;
   }
   // ---- cross-site navigation: localStorage is per site, so carry shared state in the URL hash
-  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter', 'mode', 'fsNext', 'hist'];
+  var SHARED = ['tabs', 'tab', 'fav', 'rate', 'autofs', 'recent', 'filter', 'mode', 'fsNext', 'hist', 'histDel', 'skip', 'autoskip'];
+  // per-site stores drift apart (TizenBrew opens one site, the other is reached later): merge these
+  // instead of overwriting, so shows watched on either site all stay in 繼續觀看
+  var MERGE = {
+    hist: function (mine, inc) { var by = {}; (mine || []).concat(inc || []).forEach(function (h) { if (h && h.u && (!by[h.u] || by[h.u].at < h.at)) by[h.u] = h; }); return histPrune(Object.keys(by).map(function (u) { return by[u]; })); },
+    histDel: function (mine, inc) { var o = {}, k; mine = mine || {}; inc = inc || {}; for (k in mine) o[k] = mine[k]; for (k in inc) o[k] = Math.max(o[k] || 0, inc[k]); return o; },
+    skip: function (mine, inc) { var o = {}, k; mine = mine || {}; inc = inc || {}; for (k in mine) o[k] = mine[k]; for (k in inc) if (!o[k] || (inc[k].at || 0) > (o[k].at || 0)) o[k] = inc[k]; return o; }
+  };
   function nav(u) {
     try {
       var a = document.createElement('a'); a.href = u;
@@ -1089,7 +1198,7 @@
     // bookmarks bar
     var r2 = { el: el('div', { 'class': 'tg-row tg-bm' }), cells: [] };
     HOME_SITES.forEach(function (s2) { cell(r2, 'tg-chip', '◆ ' + s2.name, function () { closeBar(); nav(s2.url); }); });
-    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 4).forEach(function (h) { cell(r2, 'tg-chip tg-cw', '▶ ' + histChip(h), function () { closeBar(); histGo(h); }); });
+    histShows().filter(function (h) { return !h.done || h.nx; }).slice(0, 6).forEach(function (h) { cell(r2, 'tg-chip tg-cw', '▶ ' + histChip(h), function () { closeBar(); histGo(h); }); });
     store.get('fav', []).slice(0, 12).forEach(function (f) { cell(r2, 'tg-chip', '★ ' + short(f), function () { closeBar(); nav(f.u); }); });
     r2.el.appendChild(el('div', { 'class': 'tg-hint' }, '返回 關閉　長按 OK 也能叫出'));
     [r0, r1, r2].forEach(function (r) { c.appendChild(r.el); bar.rows.push(r); });
@@ -1170,6 +1279,7 @@
       if (k === KEY.ENTER) goEp(1); else { cdDismissed = true; video('pause'); toast('已取消自動下一集（已暫停）', 2500); }
       return true;
     }
+    if (skipPill && k === KEY.ENTER && !repeat) { skipIntro(); return true; }
     // OK still held from the long press that opened the bar/menu: swallow repeats
     if ((state.bar || state.menu) && k === KEY.ENTER && (repeat || enterDown)) return true;
     if (state.bar) return barKey(k);
@@ -1302,13 +1412,14 @@
   }
 
   // ---------------------------------------------------------------- boot
-  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink, nextCd: function () { return !!nextCd; }, hist: function () { return store.get('hist', []); }, histSave: histSave };
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink, nextCd: function () { return !!nextCd; }, hist: function () { return store.get('hist', []); }, histSave: histSave, skip: function () { return skipGet(); }, skipSet: skipSet, introDone: function () { return introDone; }, goEp: goEp, _x: { histPrune: histPrune, histShows: histShows, merge: MERGE, isDone: isDone } };
   if (IS_TOP) {
     try {
       var hm = location.hash.match(/^#tvgimy=(.*)$/);
       if (hm) {
         var pl = JSON.parse(decodeURIComponent(hm[1]));
-        SHARED.forEach(function (k) { if (pl[k] !== null && pl[k] !== undefined) store.set(k, pl[k]); });
+        SHARED.forEach(function (k) { if (pl[k] === null || pl[k] === undefined) return; if (k === 'hist') return; store.set(k, MERGE[k] ? MERGE[k](store.get(k, null), pl[k]) : pl[k]); });
+        if (pl.hist) store.set('hist', MERGE.hist(store.get('hist', []), pl.hist)); // after histDel
         state.filter = store.get('filter', true);
         history.replaceState(history.state, '', location.pathname + location.search + (pl.h || ''));
       }

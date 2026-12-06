@@ -42,6 +42,8 @@
       fs.writeFileSync(FILE, new Buffer('', 'base64'));
       log('wrote ' + FILE + ' ' + fs.statSync(FILE).size + ' bytes');
       shell('0 vd_appinstall ' + PKG + ' ' + FILE, function (t, why) { log('result (' + why + '):\n' + t); log('END'); });
+    } else if (ACTION === 'debug') {
+      shell('0 debug TvGimyLnch.GimyTV', function (t, why) { log('result (' + why + '): ' + t); log('END'); });
     } else if (ACTION === 'info') {
       ['/home/owner/share/tizenbrewConfig.json'].forEach(function (f) { try { log(f + ': ' + fs.readFileSync(f, 'utf8')); } catch (e) { log(f + ': ' + e.message); } });
       try { log('share: ' + fs.readdirSync('/home/owner/share').join(' ')); } catch (e) {}

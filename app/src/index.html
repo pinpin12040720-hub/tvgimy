@@ -17,14 +17,16 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
 (function () {
   var TB = 'xvvl3S1bvH.TizenBrewStandalone', SVC = 'xvvl3S1bvH.StandaloneService';
   var MOD = 'gh/pinpin12040720-hub/tvgimy@main', WS = 'ws://127.0.0.1:8081';
-  function say(m, s) { document.getElementById('msg').textContent = m; document.getElementById('sub').textContent = s || ''; }
+  var L = []; function step(x) { L.push(Date.now() % 100000 + ' ' + x); try { localStorage.setItem('log', JSON.stringify(L.slice(-40))); } catch (e) {} }
+  window.__lnch = function () { return L; };
+  function say(m, s) { step(m + ' ' + (s || '')); document.getElementById('msg').textContent = m; document.getElementById('sub').textContent = s || ''; }
   function quit() { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }
   function wsSend(msg, cb) {
     var done = false; function fin(ok) { if (!done) { done = true; cb(ok); } }
     try {
       var w = new WebSocket(WS);
-      w.onopen = function () { w.send(JSON.stringify(msg)); setTimeout(function () { try { w.close(); } catch (e) {} fin(true); }, 300); };
-      w.onerror = function () { fin(false); };
+      w.onopen = function () { step('ws open ' + JSON.stringify(msg)); w.send(JSON.stringify(msg)); setTimeout(function () { try { w.close(); } catch (e) {} fin(true); }, 300); };
+      w.onerror = function (e) { step('ws error'); fin(false); };
       setTimeout(function () { fin(false); }, 2500);
     } catch (e) { fin(false); }
   }
@@ -33,7 +35,9 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
   var busy = false;
   function launchTB() {
     try {
+      step('launch TB');
       tizen.application.launch(TB, function () {
+        step('TB launched');
         // background-support: clear the auto-launch again once TizenBrew has started the module
         setTimeout(function () { autolaunch('', function () { busy = false; quit(); }); }, 25000);
       }, function (e) { busy = false; say('開不了 TizenBrew', (e && e.message) + '（OK 重試　返回 離開）'); });

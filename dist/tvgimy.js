@@ -10,7 +10,19 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.2';
+  var VERSION = '0.3.3';
+  // 劇迷 TV app: its webview denies storage to third-party frames (gimyai's player on v.attzy.com reads
+  // localStorage and dies without it) — give such frames an in-memory stand-in
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    try { window[name].length; return; } catch (e) {}
+    var m = {}, S = {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+      setItem: function (k, v) { m[k] = String(v); }, removeItem: function (k) { delete m[k]; },
+      clear: function () { m = {}; }, key: function (i) { return Object.keys(m)[i] || null; }
+    };
+    Object.defineProperty(S, 'length', { get: function () { return Object.keys(m).length; } });
+    try { Object.defineProperty(window, name, { configurable: true, get: function () { return S; } }); } catch (e) {}
+  });
   var IS_TOP = (function () { try { return window.top === window; } catch (e) { return false; } })();
 
   // ---------------------------------------------------------------- config

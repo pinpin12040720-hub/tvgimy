@@ -110,20 +110,27 @@ function attach(host, port, tries) {
 
 function relaunchInDebug(cb) {
   canDebug(function (ok, ip) {
+    log('launch request: devmode ' + ok + ' ip ' + ip);
     if (!ok) { log('developer mode / host IP 127.0.0.1 not set'); return cb(false); }
     st.connecting = true; st.since = Date.now();
     var n = 0;
+    function debugLaunch() {
+      log('sdb debug ' + APP);
+      shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
+        var m = t.match(/port:\s*(\d+)/);
+        if (!m) { log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200)); st.connecting = false; return; }
+        st.port = +m[1]; log('debug port ' + st.port);
+        attach(ip || '127.0.0.1', st.port, 60);
+      });
+    }
     (function waitClosed() { // our UI exits right after asking; sdb "debug" needs it gone
-      tizen.application.getAppsContext(function (ctx) {
-        var running = ctx.some(function (a) { return a.appId === APP; });
-        if (running && ++n < 40) return setTimeout(waitClosed, 150);
-        shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
-          var m = t.match(/port:\s*(\d+)/);
-          if (!m) { log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200)); st.connecting = false; return; }
-          st.port = +m[1]; log('debug port ' + st.port);
-          attach(ip || '127.0.0.1', st.port, 60);
-        });
-      }, function () { setTimeout(waitClosed, 300); });
+      try {
+        tizen.application.getAppsContext(function (ctx) {
+          var running = ctx.some(function (a) { return a.appId === APP; });
+          if (running && ++n < 40) return setTimeout(waitClosed, 150);
+          debugLaunch();
+        }, function (e) { log('appsContext ' + (e && e.message)); setTimeout(debugLaunch, 1500); });
+      } catch (e) { log('appsContext ' + e.message); setTimeout(debugLaunch, 1500); }
     })();
     cb(true);
   });
@@ -138,6 +145,7 @@ http.createServer(function (q, r) {
     relaunchInDebug(function (ok) { r.end(JSON.stringify({ ok: ok })); });
   } else r.end(JSON.stringify({ connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
 }).on('error', function (e) { log('http ' + e.message); }).listen(PORT, '0.0.0.0');
+process.on('uncaughtException', function (e) { log('uncaught ' + (e && e.stack || e)); });
 log('service up');
 
 module.exports.onStart = function () {};

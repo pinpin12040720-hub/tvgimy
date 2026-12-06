@@ -106,3 +106,18 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
   - 有些播放器播完會自己從頭重播，或 HLS 不送 `ended`，所以用時間判斷。
   - 播放器從頭重播時不會把「看完」覆蓋掉。
 - **收藏**：全螢幕控制列多一個「☆ 收藏」按鈕，放在「離開全螢幕」前面。原本的長按 OK 書籤列 ★、選單「我的最愛」都不變。
+
+## 0.3.0–0.3.2（2026-12-06）
+- **繼續觀看多部劇並存**：觀看紀錄改成每部劇保留最新 3 集、最多 40 部（原本是總共 20 集，連看一部劇會把別部擠掉）；兩站各自的紀錄在跨站時合併。
+- **看完的判定**：進入片尾（這部劇的片尾標記，沒有就用長度 7%、介於 90～240 秒）就算看完，繼續觀看直接接下一集。
+- **跳過片頭／片尾**（按劇記住；gimy 沒有片頭標記資料，所以用學的）：
+  - 每部劇第一次用 ▶▶ 快轉跳過片頭（從前 5 分鐘內開始、停在 7 分鐘內），就記住片頭時間；之後每集自動跳過（◀ 可倒回）。
+  - 在片尾按「下一集」會記住片尾從哪開始，之後到那裡就出現下一集倒數。
+  - 全螢幕控制列「⏭ 片頭到這／片尾從這」可手動標；選單「跳過片頭／片尾」可改成按鈕模式（出現「跳過片頭（OK）」）或清除。
+- 首頁（沒有上一頁）按返回會離開 App。
+
+## 劇迷 TV（獨立 App，app/）
+電視主畫面有自己的 icon，不用再開 TizenBrew。原理同 TizenBrew：App 自帶背景服務（Tizen wrt-service，Node 4），用電視本機 sdbd（127.0.0.1:26101，需開發者模式、主機 IP 127.0.0.1）`0 debug` 把自己以偵錯模式重開，再經 DevTools 在每個 http(s) frame 執行 `dist/loader.js`，然後開 gimytv。
+- 建置：`python app/build.py`（需 node、tizen.js、`~/kenneth/tizen-cert` 作者憑證；`app/make_cert.js` 產生憑證——tizen.js 1.0.1 的 create-tizen-cert 會把 CA 私鑰包進 p12，簽出來電視會說 Signed with wrong key）。
+- 安裝到電視（電視只接受本機 sdb）：TizenBrew 開著時，在它的頁面送 `ws://127.0.0.1:8081` `{type:6, payload:{fullName:'gh/pinpin12040720-hub/tvgimy@<commit>', serviceFile:'app/install-svc.js'}}`，安裝腳本在 TizenBrew 的服務裡跑，結果看 `http://<電視>:8099`。`uninstall-svc.js` 移除。
+- 注意：App 的 localStorage 和 TizenBrew 分開（觀看紀錄、收藏各自一份）；三星不讓 App 連其他套件開在 localhost 的服務，TizenBrew 的 app-control 也只讀第一個參數，所以不走「叫 TizenBrew 開模組」這條路。

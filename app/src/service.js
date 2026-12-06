@@ -15,9 +15,13 @@ function log(m) { st.log.push(new Date().toISOString().slice(11, 19) + ' ' + m);
 function get(url, cb) { // JSON over http, cb(err, obj)
   http.get(url, function (r) { var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { cb(null, JSON.parse(b)); } catch (e) { cb(e); } }); }).on('error', cb).setTimeout(4000, function () { this.destroy(new Error('timeout')); });
 }
-function canDebug(cb) {
+function canDebug(cb, n) {
+  n = n || 0;
   get('http://127.0.0.1:8001/api/v2/', function (e, j) {
-    if (e || !j || !j.device) return cb(false, null);
+    if (e || !j || !j.device) { // the TV's own API sometimes misses a request right after an app switch
+      if (n < 4) return setTimeout(function () { canDebug(cb, n + 1); }, 800);
+      log('TV API ' + (e && e.message)); return cb(false, null);
+    }
     var d = j.device; cb((d.developerIP === '127.0.0.1' || d.developerIP === '1.0.0.127') && d.developerMode === '1', d.ip);
   });
 }

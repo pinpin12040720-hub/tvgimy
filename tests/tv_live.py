@@ -255,7 +255,44 @@ if isinstance(nx, str):
     check("finished_marked_done_next_link", isinstance(hs, list) and any(x.get("u") == u0.split("#")[0] and x.get("done") and x.get("nx") for x in hs), hs[:2] if isinstance(hs, list) else hs)
 else:
     print("SKIP countdown (no next link)", nx, flush=True)
+# 0.3.0: every show stays in 繼續觀看; skip intro (auto / button with the real OK key / learned from real ▶ presses)
+# another show watched yesterday + a long binge of this one: the other show must stay
+js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]'),now=Date.now(),u=location.href.split('#')[0];a.push({u:location.origin+'/video/1-1.html',t:'測試劇 第1集',p:600,d:2800,at:now-86400000});for(var i=0;i<25;i++)a.push({u:u.replace(/(\d+)(\.html)$/,function(m,n,e){return (+n+100+i)+e}),t:'binge '+i,p:600,d:2800,at:now-3600000+i});localStorage.setItem('tvgimy.hist',JSON.stringify(a));window.__tvgimy.histSave(true);return 1})()")
+time.sleep(1)
+shows = js("window.__tvgimy._x.histShows().map(function(h){return h.t})")
+check("continue_watching_keeps_shows", isinstance(shows, list) and "測試劇 第1集" in shows and len(js("window.__tvgimy.hist()")) <= 6, {"shows": shows, "n": len(js("window.__tvgimy.hist()") or [])})
+js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u.indexOf('/video/1-1.html')<0&&h.t.indexOf('binge')!==0})));return 1})()")
+if not js("window.__tvgimy.state.fs"): chdown(); time.sleep(2)
+STRIP = "(function(){addEventListener('beforeunload',function(){var u=location.href.split('#')[0],a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})))});return 1})()"
+js("(function(){window.__tvgimy.skipSet({i:90,is:0,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
+js(STRIP); js("location.reload()"); time.sleep(14)
+s = js(ST)
+lg = js("JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-12).map(function(e){return e.type+' '+e.detail})")
+check("intro_auto_skipped", (s.get("vs") or {}).get("t", 0) >= 85 and isinstance(lg, list) and "skipintro 90" in lg, {"vs": s.get("vs"), "log": lg})
+js("(function(){localStorage.setItem('tvgimy.autoskip','false');return 1})()")
+js(STRIP); js("location.reload()"); time.sleep(20)
+jsall(VSET % "3"); pill = False
+for _ in range(10):
+    time.sleep(1)
+    pill = js("!!document.getElementById('tvgimy-skip')")
+    if pill is True: break
+key("KEY_ENTER"); time.sleep(4)
+s = js(ST)
+check("skip_intro_button_real_ok", pill is True and (s.get("vs") or {}).get("t", 0) >= 85, {"pill": pill, "vs": s.get("vs")})
+js("(function(){window.__tvgimy.skipSet({i:null,is:null,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
+js(STRIP); js("location.reload()"); time.sleep(20)
+if not js("window.__tvgimy.state.fs"): js("window.__tvgimy.setFs(true)"); time.sleep(1)
+jsall(VSET % "3"); time.sleep(3)
+js("(function(){var t=window.__tvgimy;if(t.osd.on)t.onKey('keydown',10009,false);return 1})()"); time.sleep(1)
+for _ in range(5): key("KEY_RIGHT")
+time.sleep(6)
+sk = js("window.__tvgimy.skip()")
+check("intro_learned_from_real_keys", isinstance(sk, dict) and 30 <= (sk.get("i") or 0) <= 90, {"skip": sk, "log": js(ST).get("log")})
+# leave no test traces: this show's marks, the setting, the test show's history
+js("(function(){var k=location.host+':'+(location.pathname.match(/(\d+)/)||[])[1];var a=JSON.parse(localStorage.getItem('tvgimy.skip')||'{}');delete a[k];localStorage.setItem('tvgimy.skip',JSON.stringify(a));localStorage.removeItem('tvgimy.autoskip');return k})()")
 js("(function(){var t=window.__tvgimy;if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
+TESTSHOW = js("(function(){var m=location.pathname.match(/(\d+)/);return location.host+':'+(m&&m[1])})()")
+js("(function(id){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){var m=h.u.match(/^https?:\/\/([^\/]+)\/(?:video|play|vod)\/(\d+)/);return !m||m[1]+':'+m[2]!==id})));return 1})(%s)" % json.dumps(TESTSHOW))
 if isinstance(USER, dict):  # give the viewer back their own speed / cursor preference
     js("(function(u){if(u.rate!==null)localStorage.setItem('tvgimy.rate',u.rate);if(u.mode!==null)localStorage.setItem('tvgimy.mode',u.mode);return 1})(%s)" % json.dumps(USER))
 

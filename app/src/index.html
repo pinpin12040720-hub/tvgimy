@@ -28,7 +28,12 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
   var tries = 0;
   function decide() {
     api('/state', function (s) {
-      if (!s) { if (++tries < 25) return setTimeout(decide, 300); return say('背景服務沒有回應', 'OK 重試　返回 離開'); }
+      if (!s) {
+        // service not up yet (TV just booted, or it was closed): ask again every ~3 s, up to ~30 s
+        if (++tries % 10 === 0) startSvc();
+        if (tries < 100) return setTimeout(decide, 300);
+        return say('背景服務沒有回應', 'OK 重試　返回 離開');
+      }
       step('state ' + JSON.stringify(s));
       if (s.connecting || s.attached || window.__tvgimyAttached) { say('開啟中…'); setTimeout(function () { if (!window.__tvgimyAttached && ++tries < 60) decide(); }, 1000); return; }
       api('/launch', function (r) {
@@ -38,9 +43,12 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
     });
   }
   document.addEventListener('keydown', function (ev) { if (ev.keyCode === 10009 || ev.keyCode === 27) quit(); else if (ev.keyCode === 13) { tries = 0; decide(); } });
-  try {
-    tizen.application.launchAppControl(new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), SVC_ID,
-      function () { step('svc started'); decide(); }, function (e) { step('svc err ' + e.message); decide(); });
-  } catch (e) { step('svc exc ' + e.message); decide(); }
+  function startSvc(cb) {
+    try {
+      tizen.application.launchAppControl(new tizen.ApplicationControl('http://tizen.org/appcontrol/operation/service'), SVC_ID,
+        function () { step('svc started'); if (cb) cb(); }, function (e) { step('svc err ' + e.message); if (cb) cb(); });
+    } catch (e) { step('svc exc ' + e.message); if (cb) cb(); }
+  }
+  startSvc(decide);
 })();
 </script></body></html>

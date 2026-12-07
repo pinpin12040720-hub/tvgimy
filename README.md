@@ -116,8 +116,21 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
   - 全螢幕控制列「⏭ 片頭到這／片尾從這」可手動標；選單「跳過片頭／片尾」可改成按鈕模式（出現「跳過片頭（OK）」）或清除。
 - 首頁（沒有上一頁）按返回會離開 App。
 
+## 0.3.4–0.3.5（2026-12-07）
+- **返回離開**：`history.length` 不會變小，所以改成「先 `history.back()`，0.8 秒內這頁沒開始離開就表示前面沒東西了 → 離開 App」。TizenBrew 用 `tizen` 關；劇迷 TV 的網站頁面沒有 `tizen`，改送 console 訊號 `__tvgimy_exit__` 由 App 服務關閉。
+- **CSS `inset` 相容**：電視的 Chromium 69 不認得 `inset`（87 才有）。gimyai 2026-11 換成 `v.attzy.com/pe` 外殼後，播放器 iframe 用 `position:absolute; inset:0` 排版 → 在電視上變 0×0，影片在看不見的 frame 裡播、控制列抓不到進度。模組在不支援的瀏覽器上把頁面 CSS 原文裡的 `inset` 轉成 top/right/bottom/left 補回去（TizenBrew 一樣受惠）。
+
 ## 劇迷 TV（獨立 App，app/）
 電視主畫面有自己的 icon，不用再開 TizenBrew。原理同 TizenBrew：App 自帶背景服務（Tizen wrt-service，Node 4），用電視本機 sdbd（127.0.0.1:26101，需開發者模式、主機 IP 127.0.0.1）`0 debug` 把自己以偵錯模式重開，再經 DevTools 在每個 http(s) frame 執行 `dist/loader.js`，然後開 gimytv。
 - 建置：`python app/build.py`（需 node、tizen.js、`~/kenneth/tizen-cert` 作者憑證；`app/make_cert.js` 產生憑證——tizen.js 1.0.1 的 create-tizen-cert 會把 CA 私鑰包進 p12，簽出來電視會說 Signed with wrong key）。
 - 安裝到電視（電視只接受本機 sdb）：TizenBrew 開著時，在它的頁面送 `ws://127.0.0.1:8081` `{type:6, payload:{fullName:'gh/pinpin12040720-hub/tvgimy@<commit>', serviceFile:'app/install-svc.js'}}`，安裝腳本在 TizenBrew 的服務裡跑，結果看 `http://<電視>:8099`。`uninstall-svc.js` 移除。
+- **更新**（2.1.0 起免 TizenBrew）：`curl http://<電視>:8125/update?ref=<commit>` → 服務從 GitHub raw（備援 jsDelivr）抓 `app/TvGimyLnch.wgt` 經 sdb 自己裝。服務日誌：`/log`（記憶體）、`/prevlog`（上次執行的檔案日誌，`/home/owner/share/tmp/sdk_tools/tvgimy-svc.log`）。
+- **啟動流程與時間**（2.1.7 實測）：點圖示 → 啟動頁（0.2 秒）→ 問服務 → 自己 exit（0.15 秒）→ 服務 `0 debug` 重開（約 1～2 秒）→ 接上 DevTools → `location.replace` 開站。**點圖示到開站約 2～3 秒**；電視剛從待機醒來時服務要先冷啟動，約 10 秒（畫面會寫「背景服務啟動中」）。按 Home 再點圖示會回到原本那頁，不重開。
+- **踩過的坑**（2.0.x 不順的原因）：
+  - `sdb 0 kill <pkg>` 會連同一個 package 的背景服務一起殺掉 → 電視醒來後第一次開 App，服務把自己殺了，畫面直接回主畫面。現在只用電視 REST `DELETE /api/v2/applications/<id>` 關 UI，且只在 UI 1.5 秒還沒自己退出時才關。
+  - 電視 REST 會排隊：用 REST 開 App（`POST :8002`）會卡住佇列數秒，排在後面的 DELETE 晚到時會把剛開好的偵錯實例關掉。所以 DELETE 一定在 `0 debug` 之前、等它回來。
+  - REST 的 `running` 對偵錯實例、正在退出的 UI 都不準；判斷 UI 還在不在改用 `tizen.application.getAppsContext`。
+  - 電視 API（`/api/v2/`）在切換 App 時會慢十幾秒，開發者模式檢查改成快取（存檔）。
+  - 啟動頁用 `location.href` 開站會留在瀏覽紀錄，返回一路按回去會回到啟動頁、又把 App 重開一次；改 `location.replace`，偵錯實例裡又出現啟動頁就直接關 App。
+- **測試**：`tests/launch_suite.py`（冷啟動、按 Home 再開、返回離開再開，計時取自電視端日誌）、`tests/tv_live.py app [播放頁]`（真遙控鍵全套，CDP 經 win7 SSH 通道直連電視，HA 上不用裝東西）、`tests/app_flow.py`（啟動時間軸）、`tests/perf_probe.py`（掉幀與按鍵反應）。共用 `tests/tvlocal.py`；偵錯埠掃描 `tests/tvdbg/scan.ps1`（win7 PowerShell 2.0）。
 - 注意：App 的 localStorage 和 TizenBrew 分開（觀看紀錄、收藏各自一份）；三星不讓 App 連其他套件開在 localhost 的服務，TizenBrew 的 app-control 也只讀第一個參數，所以不走「叫 TizenBrew 開模組」這條路。

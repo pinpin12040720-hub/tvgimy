@@ -123,10 +123,16 @@ function attach(host, port, tries) {
       if (msg.method === 'Runtime.executionContextCreated') {
         var c = msg.params.context, o = c.origin || '';
         if (/^https?:/.test(o)) call('Runtime.evaluate', { expression: LOADER, contextId: c.id });
-        else if (!navigated && /^file:/.test(o) && (!c.auxData || c.auxData.isDefault)) {
-          navigated = true; log('open ' + START);
-          call('Runtime.evaluate', { expression: 'window.__tvgimyAttached=1;location.href=' + JSON.stringify(START), contextId: c.id });
+        else if (/^file:/.test(o) && (!c.auxData || c.auxData.isDefault)) {
+          if (!navigated) {
+            // replace: our launcher page must not stay in the history (Return would land on it)
+            navigated = true; log('open ' + START);
+            call('Runtime.evaluate', { expression: 'window.__tvgimyAttached=1;location.replace(' + JSON.stringify(START) + ')', contextId: c.id });
+          } else { log('back to the launcher page: close'); closeApp(); }
         }
+      } else if (msg.method === 'Runtime.consoleAPICalled') {
+        var a0 = msg.params.args && msg.params.args[0];
+        if (a0 && a0.value === '__tvgimy_exit__') { log('exit from the page (Return on the first page)'); closeApp(); }
       }
     }, function () { log('detached'); st.attached = false; st.connecting = false; });
   });
@@ -160,6 +166,8 @@ function uiRunning(cb) { // our UI (normal or debug instance) still has a proces
   } catch (e) { cb(null); }
 }
 
+function closeApp() { tvApp('DELETE', function (j) { log('closed: ' + JSON.stringify(j)); }, 8000); }
+
 function relaunchInDebug(cb) {
   function go(ok, ip) {
     log('launch request: devmode ' + ok + ' ip ' + ip + (dev ? '' : ' (checked now)'));
@@ -183,7 +191,7 @@ function relaunchInDebug(cb) {
       })();
     }
     function closeThen(next) {
-      waitClosed(2500, function (running) {
+      waitClosed(1500, function (running) {
         if (running === false) return next();
         closeUi(function (j) {
           // a timed-out DELETE may still run later: wait until it has taken effect

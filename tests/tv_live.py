@@ -274,18 +274,28 @@ js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');loca
 if not js("window.__tvgimy.state.fs"): chdown(); time.sleep(2)
 STRIP = "(function(){addEventListener('beforeunload',function(){var u=location.href.split('#')[0],a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})))});return 1})()"
 js("(function(){window.__tvgimy.skipSet({i:90,is:0,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
-js(STRIP); js("location.reload()"); time.sleep(14)
+js(STRIP); js("location.reload()"); time.sleep(9)
+# the site's own player may restore a spot past the intro (gimyai: paused there): start from 0:03
+s = js(ST)
+early = js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.log')||'[]'),i=a.length-1;while(i>=0&&!(a[i].type==='loaded'&&/ top$/.test(a[i].detail)))i--;return a.slice(i).some(function(e){return e.type==='skipintro'})})()")
+if early is not True and ((s.get("vs") or {}).get("t", 0) > 60 or (s.get("vs") or {}).get("p")):
+    jsall(VSET % "3")  # (if it already skipped while the site restored its spot, pulling back would undo that)
+time.sleep(6)
 s = js(ST)
 lg = js("JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-12).map(function(e){return e.type+' '+e.detail})")
 check("intro_auto_skipped", (s.get("vs") or {}).get("t", 0) >= 85 and isinstance(lg, list) and "skipintro 90" in lg, {"vs": s.get("vs"), "log": lg})
 js("(function(){localStorage.setItem('tvgimy.autoskip','false');return 1})()")
 # an episode never played here: the site's own player would otherwise restore a spot past the intro
 fresh = js("window.__tvgimy.epLink(1)")
-js("location.href=%s" % json.dumps(fresh)); pill = False
+js("(function(u){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})));return 1})(%s)" % json.dumps(fresh.split("#")[0]))
+js("location.href=%s" % json.dumps(fresh)); pill = False; moved = False
 for _ in range(30):
     time.sleep(1)
     pill = js("!!document.getElementById('tvgimy-skip')")
     if pill is True: break
+    v = (js(ST) or {}).get("vs") or {}
+    if not moved and v.get("d", 0) > 300 and (v.get("t", 0) > 60 or v.get("p")):
+        jsall(VSET % "3"); moved = True  # the site restored a later spot / waits for play
 key("KEY_ENTER"); time.sleep(4)
 s = js(ST)
 check("skip_intro_button_real_ok", pill is True and (s.get("vs") or {}).get("t", 0) >= 85, {"pill": pill, "url": fresh, "vs": s.get("vs")})

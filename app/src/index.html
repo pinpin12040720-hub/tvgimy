@@ -31,6 +31,7 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
       if (!s) {
         // service not up yet (TV just booted, or it was closed): ask again every ~3 s, up to ~30 s
         if (++tries % 10 === 0) startSvc();
+        if (tries === 4) say('開啟中…', '背景服務啟動中（電視剛開機時約需 10 秒）');
         if (tries < 100) return setTimeout(decide, 300);
         return say('背景服務沒有回應', 'OK 重試　返回 離開');
       }
@@ -55,6 +56,6 @@ img{width:260px;height:260px;border-radius:40px;box-shadow:0 10px 50px rgba(229,
         function () { step('svc started'); if (cb) cb(); }, function (e) { step('svc err ' + e.message); if (cb) cb(); });
     } catch (e) { step('svc exc ' + e.message); if (cb) cb(); }
   }
-  startSvc(decide);
+  startSvc(); decide(); // ask right away: a running service answers at once, a starting one gets polled
 })();
 </script></body></html>

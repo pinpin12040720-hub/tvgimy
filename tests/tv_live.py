@@ -1,23 +1,33 @@
 # -*- coding: utf-8 -*-
 """Live test on the real TV: real remote keys through Home Assistant (remote.send_command),
-state read through the TV's CDP debug port (node /root/tvdbg/cdp.js on the HA box).
-  python tv_live.py <cdp_port> [play_url]
+state read through the TV's CDP debug port (tests/tvlocal.py: SSH tunnel via win7, Python CDP client).
+  python tv_live.py <cdp_port|app> [play_url]
 Needs: ssh -L 18123:192.168.50.248:80 win7 (for tools/ha.py)."""
 import json, os, subprocess, sys, time
+import tvlocal as T
 
 sys.stdout.reconfigure(encoding="utf-8")
+# port: the page's DevTools port, or "app" = 劇迷 TV (asks its service); CDP goes straight to the TV
+# through an SSH tunnel via win7 (nothing runs on Home Assistant except the remote-key service)
 PORT = sys.argv[1]
 PLAY = sys.argv[2] if len(sys.argv) > 2 else "https://gimytv.biz/video/106739-11.html"
-HA = os.path.join(os.path.dirname(__file__), "..", "..", "tools", "ha.py")
-REMOTE = "remote.samsung_q70_series_65_qa65q70tawxzw"
-env = dict(os.environ, MSYS_NO_PATHCONV="1")
 res = {}
+_c = [None]
+
+
+def cdp():
+    for i in range(3):
+        try:
+            if _c[0] is None:
+                _c[0] = T.CDP(None if PORT == "app" else int(PORT), timeout=20)
+            return _c[0]
+        except Exception:
+            _c[0] = None; time.sleep(2)
+    return T.CDP(None if PORT == "app" else int(PORT), timeout=20)
 
 
 def key(k, **kw):
-    body = {"entity_id": REMOTE, "command": k}
-    body.update(kw)
-    subprocess.run([sys.executable, HA, "post", "/api/services/remote/send_command", json.dumps(body)], env=env, capture_output=True, timeout=60)
+    T.key(k, **kw)
 
 
 def chdown():
@@ -26,13 +36,21 @@ def chdown():
 
 
 def js(expr):
-    q = expr.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node cdp.js {PORT} "{q}"'],
-                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
-    try:
-        return json.loads(r.stdout)
-    except Exception:
-        return {"raw": (r.stdout + r.stderr)[-300:]}
+    for i in range(2):
+        try:
+            return cdp().eval(expr)
+        except Exception as e:
+            err = e; _c[0] = None; time.sleep(1)
+    return {"raw": repr(err)[:200]}
+
+
+def _all(expr):
+    for i in range(2):
+        try:
+            return cdp().eval_all(expr)
+        except Exception:
+            _c[0] = None; time.sleep(1)
+    return []
 
 
 def vgeo():
@@ -40,25 +58,15 @@ def vgeo():
     e = ("(function(){var v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];"
          "if(!v)return null;var r=v.getBoundingClientRect(),W=innerWidth,H=innerHeight;var w=Math.max(0,Math.min(r.right,W)-Math.max(r.left,0)),h=Math.max(0,Math.min(r.bottom,H)-Math.max(r.top,0));"
          "return {l:r.left,t:r.top,w:w,h:h,W:W,H:H}})()")
-    q = e.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node ctxs.js {PORT} "{q}"'],
-                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
     best = None
-    for line in r.stdout.splitlines():
-        try:
-            g = json.loads(line[line.index("{"):])
-        except Exception:
-            continue
-        if g and (not best or g["w"] * g["h"] > best["w"] * best["h"]):
+    for o, g in _all(e):
+        if isinstance(g, dict) and "w" in g and (not best or g["w"] * g["h"] > best["w"] * best["h"]):
             best = g
     return best
 
 
 def jsall(expr):
-    q = expr.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\$").replace("`", "\`")
-    r = subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f'cd /root/tvdbg && node ctxs.js {PORT} "{q}"'],
-                       capture_output=True, timeout=60, encoding="utf-8", errors="replace")
-    return [l for l in r.stdout.splitlines() if not l.rstrip().endswith(" 0") and "null" not in l[-6:]]
+    return [f"{o} {json.dumps(v, ensure_ascii=False)}" for o, v in _all(expr) if v not in (0, None, False)]
 
 
 # diagnostics: who pauses the video (records pause() callers and media events in every frame)
@@ -85,8 +93,8 @@ SHOTDIR = os.environ.get("TVSHOT", "")
 def shot(name):
     """screenshot of the TV page (CDP) → SHOTDIR/name.jpg (the video plane may come out black)"""
     if not SHOTDIR: return
-    subprocess.run(["ssh", "-J", "win7", "-p", "22222", "root@192.168.50.248", f"cd /root/tvdbg && node shot.js {PORT} - /tmp/s.jpg"], capture_output=True, timeout=60)
-    subprocess.run(["scp", "-q", "-o", "ProxyJump=win7", "-P", "22222", "root@192.168.50.248:/tmp/s.jpg", os.path.join(SHOTDIR, name + ".jpg")], capture_output=True, timeout=60)
+    try: cdp().shot(os.path.join(SHOTDIR, name + ".jpg"))
+    except Exception: _c[0] = None
 
 
 VSET = "(function(){var v=document.querySelector('video');if(!v||!(v.duration>300))return 0;var x=%s;v.currentTime=x;var p=v.play();if(p&&p.catch)p.catch(function(){});return 1})()"
@@ -260,7 +268,8 @@ else:
 js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]'),now=Date.now(),u=location.href.split('#')[0];a.push({u:location.origin+'/video/1-1.html',t:'測試劇 第1集',p:600,d:2800,at:now-86400000});for(var i=0;i<25;i++)a.push({u:u.replace(/(\d+)(\.html)$/,function(m,n,e){return (+n+100+i)+e}),t:'binge '+i,p:600,d:2800,at:now-3600000+i});localStorage.setItem('tvgimy.hist',JSON.stringify(a));window.__tvgimy.histSave(true);return 1})()")
 time.sleep(1)
 shows = js("window.__tvgimy._x.histShows().map(function(h){return h.t})")
-check("continue_watching_keeps_shows", isinstance(shows, list) and "測試劇 第1集" in shows and len(js("window.__tvgimy.hist()")) <= 6, {"shows": shows, "n": len(js("window.__tvgimy.hist()") or [])})
+mine = js("(function(){var m=location.pathname.match(/(\d+)/)[1];return window.__tvgimy.hist().filter(function(h){return h.u.indexOf('/'+m+'-')>0}).length})()")
+check("continue_watching_keeps_shows", isinstance(shows, list) and "測試劇 第1集" in shows and isinstance(mine, int) and mine <= 3, {"shows": shows, "this_show_entries": mine})
 js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u.indexOf('/video/1-1.html')<0&&h.t.indexOf('binge')!==0})));return 1})()")
 if not js("window.__tvgimy.state.fs"): chdown(); time.sleep(2)
 STRIP = "(function(){addEventListener('beforeunload',function(){var u=location.href.split('#')[0],a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})))});return 1})()"
@@ -270,15 +279,16 @@ s = js(ST)
 lg = js("JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-12).map(function(e){return e.type+' '+e.detail})")
 check("intro_auto_skipped", (s.get("vs") or {}).get("t", 0) >= 85 and isinstance(lg, list) and "skipintro 90" in lg, {"vs": s.get("vs"), "log": lg})
 js("(function(){localStorage.setItem('tvgimy.autoskip','false');return 1})()")
-js(STRIP); js("location.reload()"); time.sleep(20)
-jsall(VSET % "3"); pill = False
-for _ in range(10):
+# an episode never played here: the site's own player would otherwise restore a spot past the intro
+fresh = js("window.__tvgimy.epLink(1)")
+js("location.href=%s" % json.dumps(fresh)); pill = False
+for _ in range(30):
     time.sleep(1)
     pill = js("!!document.getElementById('tvgimy-skip')")
     if pill is True: break
 key("KEY_ENTER"); time.sleep(4)
 s = js(ST)
-check("skip_intro_button_real_ok", pill is True and (s.get("vs") or {}).get("t", 0) >= 85, {"pill": pill, "vs": s.get("vs")})
+check("skip_intro_button_real_ok", pill is True and (s.get("vs") or {}).get("t", 0) >= 85, {"pill": pill, "url": fresh, "vs": s.get("vs")})
 js("(function(){window.__tvgimy.skipSet({i:null,is:null,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
 js(STRIP); js("location.reload()"); time.sleep(20)
 if not js("window.__tvgimy.state.fs"): js("window.__tvgimy.setFs(true)"); time.sleep(1)

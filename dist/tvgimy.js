@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.4';
+  var VERSION = '0.3.5';
   // 劇迷 TV app: its webview denies storage to third-party frames (gimyai's player on v.attzy.com reads
   // localStorage and dies without it) — give such frames an in-memory stand-in
   ['localStorage', 'sessionStorage'].forEach(function (name) {
@@ -1451,6 +1451,51 @@
       }
     } catch (e) { log('import-error', e.message); }
   }
+  // The TV's Chromium 69 drops the CSS `inset` shorthand (Chromium 87+). Players built with
+  // `position:absolute; inset:0` (v.attzy.com/pe since 2026-11) then collapse to 0×0: the video plays
+  // in an invisible frame. Re-declare every `inset` from the page's own CSS text as top/right/bottom/left.
+  function insetCompat() {
+    try { if (window.CSS && CSS.supports && CSS.supports('inset', '0')) return; } catch (e) {}
+    var done = [], n = 0;
+    function conv(text) {
+      var out = '';
+      text.replace(/([^{}]+)\{([^{}]*)\}/g, function (m, sel, body) {
+        var mm = /(?:^|;|\s)inset\s*:\s*([^;!]+)(!important)?/i.exec(body);
+        if (!mm || /^\s*@/.test(sel)) return m;
+        var v = mm[1].trim().split(/\s+/), imp = mm[2] ? ' !important' : '';
+        var t = v[0], r = v[1] || t, b = v[2] || t, l = v[3] || r;
+        out += sel + '{top:' + t + imp + ';right:' + r + imp + ';bottom:' + b + imp + ';left:' + l + imp + '}\n';
+        return m;
+      });
+      return out;
+    }
+    function add(css, from) {
+      if (!css) return;
+      var st = document.createElement('style'); st.setAttribute('data-tvgimy', 'inset'); st.textContent = css;
+      (document.head || document.documentElement).appendChild(st); n++;
+      log('inset-compat', location.hostname + ' ' + from);
+    }
+    function scan() {
+      [].forEach.call(document.querySelectorAll('style:not([data-tvgimy]),link[rel~="stylesheet"]'), function (el) {
+        if (done.indexOf(el) >= 0) return; done.push(el);
+        if (el.tagName === 'STYLE') { if (/inset\s*:/i.test(el.textContent)) add(conv(el.textContent), 'style'); return; }
+        try {
+          var u = new URL(el.href, location.href); if (u.origin !== location.origin) return;
+          var x = new XMLHttpRequest(); x.open('GET', u.href, true);
+          x.onload = function () { if (/inset\s*:/i.test(x.responseText)) add(conv(x.responseText), u.pathname); }; x.send();
+        } catch (e) {}
+      });
+    }
+    scan();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scan);
+    var pend = 0;
+    try {
+      var mo = new MutationObserver(function () { if (!pend && n < 20) pend = setTimeout(function () { pend = 0; scan(); }, 250); });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+      setTimeout(function () { mo.disconnect(); scan(); }, 30000); // players build their DOM right away
+    } catch (e) {}
+  }
+  insetCompat();
   installGuard();
   adoptChildFrames();
   installVideoReport();

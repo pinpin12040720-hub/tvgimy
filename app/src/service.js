@@ -138,7 +138,7 @@ function tvApp(method, cb) { // the TV's own REST for our UI app: {running, visi
     var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { fin(JSON.parse(b)); } catch (e) { fin(b ? { raw: b.slice(0, 80) } : null); } });
   });
   q.on('error', function (e) { log('tvApp ' + e.message); fin(null); });
-  q.setTimeout(2500, function () { q.abort(); fin(null); });
+  q.setTimeout(1500, function () { q.abort(); fin(null); });
   q.end();
 }
 
@@ -212,13 +212,14 @@ http.createServer(function (q, r) {
   if (p.pathname === '/launch') {
     if (st.connecting && Date.now() - st.since < 30000) return r.end(JSON.stringify({ ok: true, busy: true }));
     if (p.query.start && /^https:\/\//.test(p.query.start)) START = p.query.start;
+    if (p.query.ui) log('ui: ' + String(p.query.ui).slice(0, 600));
     relaunchInDebug(function (ok) { r.end(JSON.stringify({ ok: ok })); });
   } else if (p.pathname === '/prevlog') {
     r.end(JSON.stringify({ file: LOGF, lastBeat: PREVBEAT, log: PREV.split('\n') }));
   } else if (p.pathname === '/update') {
     if (!/^[0-9a-f]{7,40}$|^main$/.test(p.query.ref || '')) return r.end(JSON.stringify({ ok: false, error: 'ref' }));
     selfUpdate(p.query.ref, function (ok) { r.end(JSON.stringify({ ok: ok })); });
-  } else r.end(JSON.stringify({ v: VERSION, up: Date.now() - st.started, connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
+  } else r.end(JSON.stringify({ v: VERSION, up: Date.now() - st.started, ago: Date.now() - st.since, connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
 }).on('error', function (e) { log('http ' + e.message); }).listen(PORT, '0.0.0.0');
 process.on('uncaughtException', function (e) { log('uncaught ' + (e && e.stack || e)); });
 ['SIGTERM', 'SIGINT', 'SIGHUP'].forEach(function (sig) { try { process.on(sig, function () { log('signal ' + sig); process.exit(0); }); } catch (e) {} });

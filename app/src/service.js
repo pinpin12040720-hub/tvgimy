@@ -3,17 +3,30 @@
 // (developer mode, host IP 127.0.0.1), attach to its DevTools port and run the tvgimy loader in every
 // http(s) frame, then open the site. index.html asks for this through http://127.0.0.1:8125.
 'use strict';
-var http = require('http'), net = require('net'), crypto = require('crypto'), urlm = require('url');
+var http = require('http'), https = require('https'), net = require('net'), crypto = require('crypto'), urlm = require('url'), fs = require('fs');
 var APP = 'TvGimyLnch.GimyTV', PKG = 'TvGimyLnch', PORT = 8125, START = 'https://gimytv.biz/';
-var LOADER = '%LOADER%';
+var LOADER = '%LOADER%', VERSION = '%VERSION%';
 // this app's webview denies storage to third-party frames; players that read localStorage (gimyai's
 // DPlayer on v.attzy.com) die without it, so give them an in-memory stand-in before their scripts run
 var STORAGE_SHIM = "(function(){['localStorage','sessionStorage'].forEach(function(n){try{window[n].length;return}catch(e){}var m={},S={getItem:function(k){return Object.prototype.hasOwnProperty.call(m,k)?m[k]:null},setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}},key:function(i){return Object.keys(m)[i]||null}};Object.defineProperty(S,'length',{get:function(){return Object.keys(m).length}});try{Object.defineProperty(window,n,{configurable:true,get:function(){return S}})}catch(e){}})})()";
 // Tizen's wrt-service is Node 4.4: no Buffer.from/alloc, no BigInt
 function bfrom(x) { return new Buffer(x); }
 function balloc(n) { var b = new Buffer(n); b.fill(0); return b; }
-var st = { connecting: false, attached: false, since: 0, port: 0, log: [] };
-function log(m) { st.log.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (st.log.length > 80) st.log.shift(); }
+var st = { connecting: false, attached: false, since: 0, port: 0, log: [], started: Date.now() };
+// the log also goes to a file, so the reason of a service death can be read after its restart (/prevlog)
+var LOGDIRS = ['/home/owner/share/tmp/sdk_tools', '/home/owner/share', '/tmp'], LOGF = null, PREV = '';
+LOGDIRS.some(function (d) {
+  var f = d + '/tvgimy-svc.log';
+  try { PREV = fs.readFileSync(f, 'utf8'); } catch (e) {}
+  try { fs.writeFileSync(f, ''); LOGF = f; return true; } catch (e) { return false; }
+});
+function log(m) {
+  var l = new Date().toISOString().slice(11, 23) + ' ' + m;
+  st.log.push(l); if (st.log.length > 120) st.log.shift();
+  if (LOGF) try { fs.appendFileSync(LOGF, l + '\n'); } catch (e) {}
+}
+setInterval(function () { if (LOGF) try { fs.writeFileSync(LOGF + '.beat', new Date().toISOString()); } catch (e) {} }, 1000);
+var PREVBEAT = ''; try { PREVBEAT = fs.readFileSync((LOGF || '/tmp/x') + '.beat', 'utf8'); } catch (e) {}
 
 function get(url, cb) { // JSON over http, cb(err, obj)
   http.get(url, function (r) { var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { cb(null, JSON.parse(b)); } catch (e) { cb(e); } }); }).on('error', cb).setTimeout(4000, function () { this.destroy(new Error('timeout')); });
@@ -157,6 +170,30 @@ function relaunchInDebug(cb) {
   });
 }
 
+// ---- self update: fetch a signed wgt (GitHub raw / jsDelivr at a commit) and install it through sdbd
+function download(url, file, cb, hops) {
+  (url.indexOf('https:') === 0 ? https : http).get(url, function (r) {
+    if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && (hops || 0) < 5) { r.resume(); return download(urlm.resolve(url, r.headers.location), file, cb, (hops || 0) + 1); }
+    if (r.statusCode !== 200) { r.resume(); return cb(new Error('HTTP ' + r.statusCode)); }
+    var chunks = []; r.on('data', function (c) { chunks.push(c); });
+    r.on('end', function () { try { fs.writeFileSync(file, Buffer.concat(chunks)); cb(null, fs.statSync(file).size); } catch (e) { cb(e); } });
+  }).on('error', cb);
+}
+function selfUpdate(ref, cb) {
+  var dir = '/home/owner/share/tmp/sdk_tools', file = dir + '/tvgimy-app.wgt', path = 'app/TvGimyLnch.wgt';
+  try { fs.mkdirSync(dir); } catch (e) {}
+  var urls = ['https://raw.githubusercontent.com/pinpin12040720-hub/tvgimy/' + ref + '/' + path, 'https://cdn.jsdelivr.net/gh/pinpin12040720-hub/tvgimy@' + ref + '/' + path];
+  (function next(i) {
+    if (i >= urls.length) return cb(false);
+    log('update: get ' + urls[i]);
+    download(urls[i], file, function (e, n) {
+      if (e) { log('update: ' + e.message); return next(i + 1); }
+      log('update: ' + n + ' bytes, installing (this service restarts)'); cb(true);
+      shell('0 vd_appinstall ' + PKG + ' ' + file, function (t) { return /spend time|fail|error/i.test(t); }, function (t, why) { log('update: install (' + why + ') ' + t.replace(/\s+/g, ' ').slice(-200)); });
+    });
+  })(0);
+}
+
 http.createServer(function (q, r) {
   r.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
   var p = urlm.parse(q.url, true);
@@ -164,12 +201,19 @@ http.createServer(function (q, r) {
     if (st.connecting && Date.now() - st.since < 30000) return r.end(JSON.stringify({ ok: true, busy: true }));
     if (p.query.start && /^https:\/\//.test(p.query.start)) START = p.query.start;
     relaunchInDebug(function (ok) { r.end(JSON.stringify({ ok: ok })); });
-  } else r.end(JSON.stringify({ connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
+  } else if (p.pathname === '/prevlog') {
+    r.end(JSON.stringify({ file: LOGF, lastBeat: PREVBEAT, log: PREV.split('\n') }));
+  } else if (p.pathname === '/update') {
+    if (!/^[0-9a-f]{7,40}$|^main$/.test(p.query.ref || '')) return r.end(JSON.stringify({ ok: false, error: 'ref' }));
+    selfUpdate(p.query.ref, function (ok) { r.end(JSON.stringify({ ok: ok })); });
+  } else r.end(JSON.stringify({ v: VERSION, up: Date.now() - st.started, connecting: st.connecting && Date.now() - st.since < 30000, attached: st.attached, port: st.port, log: p.pathname === '/log' ? st.log : undefined }));
 }).on('error', function (e) { log('http ' + e.message); }).listen(PORT, '0.0.0.0');
 process.on('uncaughtException', function (e) { log('uncaught ' + (e && e.stack || e)); });
-log('service up');
+['SIGTERM', 'SIGINT', 'SIGHUP'].forEach(function (sig) { try { process.on(sig, function () { log('signal ' + sig); process.exit(0); }); } catch (e) {} });
+process.on('exit', function (c) { log('process exit ' + c); });
+log('service up ' + VERSION + ' node ' + process.version + ' log ' + LOGF + (PREVBEAT ? ' (previous run last alive ' + PREVBEAT + ')' : ''));
 
-module.exports.onStart = function () {};
-module.exports.onRequest = function () {};
-module.exports.onExit = function () {};
+module.exports.onStart = function () { log('onStart'); };
+module.exports.onRequest = function () { log('onRequest'); };
+module.exports.onExit = function () { log('onExit'); };
 module.exports._attach = attach; module.exports._st = st;

@@ -1,6 +1,6 @@
 # Build + sign 劇迷 TV (TvGimyLnch.wgt), then regenerate the on-TV installer scripts.
 #   python app/build.py      (needs node, tizen.js in %TEMP%\tbsrc\tizen.js, cert in ~/kenneth/tizen-cert)
-import json, os, shutil, subprocess
+import json, os, re, shutil, subprocess
 here = os.path.dirname(os.path.abspath(__file__))
 src, out = os.path.join(here, "src"), os.path.join(here, "build")
 shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
@@ -9,7 +9,8 @@ for f in os.listdir(src):
     if f == "service.js":
         s = open(os.path.join(src, f), encoding="utf-8").read()
         assert "'%LOADER%'" in s
-        open(os.path.join(out, f), "w", encoding="utf-8", newline="\n").write(s.replace("'%LOADER%'", json.dumps(loader)))
+        ver = re.search(r'<widget[^>]* version="([^"]+)"', open(os.path.join(src, "config.xml"), encoding="utf-8").read()).group(1)
+        open(os.path.join(out, f), "w", encoding="utf-8", newline="\n").write(s.replace("'%LOADER%'", json.dumps(loader)).replace("%VERSION%", ver))
     else:
         shutil.copy(os.path.join(src, f), out)
 cert = os.path.expanduser("~/kenneth/tizen-cert")

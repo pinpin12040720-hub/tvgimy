@@ -192,3 +192,16 @@ if __name__ == "__main__":
     elif cmd == "close": print(close(sys.argv[2] if len(sys.argv) > 2 else APP))
     elif cmd == "on": print(ha("/api/services/media_player/turn_on", {"entity_id": MEDIA}))
     elif cmd == "off": print(ha("/api/services/media_player/turn_off", {"entity_id": MEDIA}))
+
+
+def tb_service(tb_port, commit, file, name="tvgimy-lab"):
+    """run <repo>@<commit>/<file> as a TizenBrew service (TizenBrew UI must be open, tb_port = its DevTools port)"""
+    full = f"gh/pinpin12040720-hub/tvgimy@{commit}"
+    js = ("new Promise(function(ok){var w=new WebSocket('ws://127.0.0.1:8081');var got=[];"
+          "w.onopen=function(){w.send(JSON.stringify({type:6,payload:{fullName:%s,name:%s,serviceFile:%s}}));"
+          "setTimeout(function(){w.send(JSON.stringify({type:7}))},3000)};"
+          "w.onmessage=function(e){got.push(String(e.data).slice(0,300))};"
+          "setTimeout(function(){w.close();ok(got)},6000)})") % (json.dumps(full), json.dumps(name), json.dumps(file))
+    c = CDP(tb_port)
+    try: return c.eval(js)
+    finally: c.close()

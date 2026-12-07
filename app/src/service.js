@@ -138,48 +138,61 @@ function tvApp(method, cb) { // the TV's own REST for our UI app: {running, visi
     var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { fin(JSON.parse(b)); } catch (e) { fin(b ? { raw: b.slice(0, 80) } : null); } });
   });
   q.on('error', function (e) { log('tvApp ' + e.message); fin(null); });
-  q.setTimeout(1500, function () { q.abort(); fin(null); });
+  q.setTimeout(4000, function () { q.abort(); fin(null); });
   q.end();
 }
 
+// developer mode is checked once (and refreshed after each launch): the TV's API answers slowly right
+// after an app switch, which is exactly when a launch request comes in
+var dev = null;
+function devCheck(cb) { canDebug(function (ok, ip) { if (ip) dev = { ok: ok, ip: ip }; if (cb) cb(ok, ip); }); }
+setTimeout(devCheck, 500);
+
+function uiRunning(cb) { // our UI (normal or debug instance) still has a process?
+  try {
+    tizen.application.getAppsContext(function (ctx) { cb(ctx.some(function (a) { return a.appId === APP; })); }, function () { cb(null); });
+  } catch (e) { cb(null); }
+}
+
 function relaunchInDebug(cb) {
-  canDebug(function (ok, ip) {
-    log('launch request: devmode ' + ok + ' ip ' + ip);
+  function go(ok, ip) {
+    log('launch request: devmode ' + ok + ' ip ' + ip + (dev ? '' : ' (checked now)'));
     if (!ok) { log('developer mode / host IP 127.0.0.1 not set'); return cb(false); }
     st.connecting = true; st.since = Date.now();
-    var n = 0;
     function debugLaunch(retry) {
       log('sdb debug ' + APP);
       try { shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
         var m = t.match(/port:\s*(\d+)/);
         if (!m) {
           log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200));
-          if (!retry) return closeUi(function () { waitClosed(0, function () { debugLaunch(true); }); });
+          if (!retry) return closeUi(function () { waitClosed(function () { debugLaunch(true); }); });
           st.connecting = false; return;
         }
         st.port = +m[1]; log('debug port ' + st.port);
         attach(ip || '127.0.0.1', st.port, 60);
+        setTimeout(devCheck, 15000);
       }, retry ? 15000 : 6000); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
     }
-    // our UI asks and then exits; "0 debug" hangs while it still runs. Never "0 kill <pkg>": it also
-    // kills this service (same package). The TV's REST closes just the UI app.
+    // "0 debug" hangs while our UI still runs, and the UI's own exit() is slow (seconds), so close it
+    // through the TV's REST right away. Never "0 kill <pkg>": that also kills this service (same package).
     function closeUi(next) {
-      log('close UI (REST)');
-      tvApp('DELETE', function (j) { log('close: ' + JSON.stringify(j)); setTimeout(next, 300); });
+      var t0 = Date.now();
+      tvApp('DELETE', function (j) { log('close UI (REST): ' + JSON.stringify(j) + ' in ' + (Date.now() - t0) + ' ms'); if (next) next(); });
     }
-    function waitClosed(n, next) {
-      tvApp('GET', function (j) {
-        var running = j ? j.running : null;
-        if (n === 0 || running === null) log('UI running: ' + running);
-        if (running !== false && n < 25) return setTimeout(function () { waitClosed(n + 1, next); }, 120);
-        if (running !== false && n < 26) return closeUi(function () { waitClosed(n + 1, next); });
-        log('UI closed after ' + n + ' checks (' + running + ')'); next();
-      });
+    function waitClosed(next) {
+      var t0 = Date.now();
+      (function poll() {
+        uiRunning(function (running) {
+          if (running && Date.now() - t0 < 5000) return setTimeout(poll, 100);
+          if (running === null && Date.now() - t0 < 1500) return setTimeout(poll, 100);
+          log('UI ' + (running ? 'still running' : running === null ? '?' : 'closed') + ' after ' + (Date.now() - t0) + ' ms'); next();
+        });
+      })();
     }
-    // the REST "running" flag misses a UI that is still on its way out: close it in any case
-    setTimeout(function () { closeUi(function () { waitClosed(0, function () { debugLaunch(false); }); }); }, 400);
+    setTimeout(function () { closeUi(); waitClosed(function () { debugLaunch(false); }); }, 250);
     cb(true);
-  });
+  }
+  if (dev && dev.ok) go(true, dev.ip); else devCheck(go);
 }
 
 // ---- self update: fetch a signed wgt (GitHub raw / jsDelivr at a commit) and install it through sdbd

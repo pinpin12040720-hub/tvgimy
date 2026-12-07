@@ -132,20 +132,26 @@ function attach(host, port, tries) {
   });
 }
 
-function tvApp(method, cb) { // the TV's own REST for our UI app: {running, visible} / close it
+function tvApp(method, cb, ms) { // the TV's own REST for our UI app: {running, visible} / close it
   var done = false; function fin(j) { if (!done) { done = true; cb(j); } }
   var q = http.request({ host: '127.0.0.1', port: 8001, path: '/api/v2/applications/' + APP, method: method }, function (r) {
     var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { fin(JSON.parse(b)); } catch (e) { fin(b ? { raw: b.slice(0, 80) } : null); } });
   });
   q.on('error', function (e) { log('tvApp ' + e.message); fin(null); });
-  q.setTimeout(4000, function () { q.abort(); fin(null); });
+  q.setTimeout(ms || 4000, function () { q.abort(); fin(null); });
   q.end();
 }
 
 // developer mode is checked once (and refreshed after each launch): the TV's API answers slowly right
 // after an app switch, which is exactly when a launch request comes in
-var dev = null;
-function devCheck(cb) { canDebug(function (ok, ip) { if (ip) dev = { ok: ok, ip: ip }; if (cb) cb(ok, ip); }); }
+var dev = null, DEVF = LOGF ? LOGF.replace(/[^\/]+$/, 'tvgimy-dev.json') : null;
+try { dev = JSON.parse(fs.readFileSync(DEVF, 'utf8')); } catch (e) {}
+function devCheck(cb) {
+  canDebug(function (ok, ip) {
+    if (ip) { dev = { ok: ok, ip: ip }; try { fs.writeFileSync(DEVF, JSON.stringify(dev)); } catch (e) {} }
+    if (cb) cb(ok, ip);
+  });
+}
 setTimeout(devCheck, 500);
 
 function uiRunning(cb) { // our UI (normal or debug instance) still has a process?
@@ -159,37 +165,47 @@ function relaunchInDebug(cb) {
     log('launch request: devmode ' + ok + ' ip ' + ip + (dev ? '' : ' (checked now)'));
     if (!ok) { log('developer mode / host IP 127.0.0.1 not set'); return cb(false); }
     st.connecting = true; st.since = Date.now();
+    // "0 debug" hangs while our UI still runs. The UI exits by itself (~0.3 s); only a stuck one is
+    // closed through the TV's REST, and strictly before "0 debug": the TV queues REST calls (a launch
+    // through its REST blocks the queue for seconds), and a late DELETE would close the debug instance.
+    // Never "0 kill <pkg>": that also kills this service (same package).
+    function closeUi(next) {
+      var t0 = Date.now();
+      tvApp('DELETE', function (j) { log('close UI (REST): ' + JSON.stringify(j) + ' in ' + (Date.now() - t0) + ' ms'); next(j); }, 12000);
+    }
+    function waitClosed(ms, next) {
+      var t0 = Date.now();
+      (function poll() {
+        uiRunning(function (running) {
+          if (running !== false && Date.now() - t0 < ms) return setTimeout(poll, 100);
+          log('UI ' + (running ? 'still running' : running === null ? '?' : 'closed') + ' after ' + (Date.now() - t0) + ' ms'); next(running);
+        });
+      })();
+    }
+    function closeThen(next) {
+      waitClosed(2500, function (running) {
+        if (running === false) return next();
+        closeUi(function (j) {
+          // a timed-out DELETE may still run later: wait until it has taken effect
+          waitClosed(j === null ? 15000 : 4000, function () { setTimeout(next, j === null ? 1500 : 0); });
+        });
+      });
+    }
     function debugLaunch(retry) {
       log('sdb debug ' + APP);
       try { shell('0 debug ' + APP, function (t) { return /port:\s*\d+/.test(t); }, function (t, why) {
         var m = t.match(/port:\s*(\d+)/);
         if (!m) {
           log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200));
-          if (!retry) return closeUi(function () { waitClosed(function () { debugLaunch(true); }); });
+          if (!retry) return closeThen(function () { debugLaunch(true); });
           st.connecting = false; return;
         }
         st.port = +m[1]; log('debug port ' + st.port);
         attach(ip || '127.0.0.1', st.port, 60);
         setTimeout(devCheck, 15000);
-      }, retry ? 15000 : 6000); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
+      }, retry ? 15000 : 8000); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
     }
-    // "0 debug" hangs while our UI still runs, and the UI's own exit() is slow (seconds), so close it
-    // through the TV's REST right away. Never "0 kill <pkg>": that also kills this service (same package).
-    function closeUi(next) {
-      var t0 = Date.now();
-      tvApp('DELETE', function (j) { log('close UI (REST): ' + JSON.stringify(j) + ' in ' + (Date.now() - t0) + ' ms'); if (next) next(); });
-    }
-    function waitClosed(next) {
-      var t0 = Date.now();
-      (function poll() {
-        uiRunning(function (running) {
-          if (running && Date.now() - t0 < 5000) return setTimeout(poll, 100);
-          if (running === null && Date.now() - t0 < 1500) return setTimeout(poll, 100);
-          log('UI ' + (running ? 'still running' : running === null ? '?' : 'closed') + ' after ' + (Date.now() - t0) + ' ms'); next();
-        });
-      })();
-    }
-    setTimeout(function () { closeUi(); waitClosed(function () { debugLaunch(false); }); }, 250);
+    closeThen(function () { debugLaunch(false); });
     cb(true);
   }
   if (dev && dev.ok) go(true, dev.ip); else devCheck(go);

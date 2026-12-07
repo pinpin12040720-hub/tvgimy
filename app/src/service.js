@@ -132,6 +132,16 @@ function attach(host, port, tries) {
   });
 }
 
+function tvApp(method, cb) { // the TV's own REST for our UI app: {running, visible} / close it
+  var done = false; function fin(j) { if (!done) { done = true; cb(j); } }
+  var q = http.request({ host: '127.0.0.1', port: 8001, path: '/api/v2/applications/' + APP, method: method }, function (r) {
+    var b = ''; r.on('data', function (c) { b += c; }); r.on('end', function () { try { fin(JSON.parse(b)); } catch (e) { fin(b ? { raw: b.slice(0, 80) } : null); } });
+  });
+  q.on('error', function (e) { log('tvApp ' + e.message); fin(null); });
+  q.setTimeout(2500, function () { q.abort(); fin(null); });
+  q.end();
+}
+
 function relaunchInDebug(cb) {
   canDebug(function (ok, ip) {
     log('launch request: devmode ' + ok + ' ip ' + ip);
@@ -144,28 +154,29 @@ function relaunchInDebug(cb) {
         var m = t.match(/port:\s*(\d+)/);
         if (!m) {
           log('debug launch failed (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 200));
-          if (!retry) return killThen(function () { debugLaunch(true); });
+          if (!retry) return closeUi(function () { waitClosed(0, function () { debugLaunch(true); }); });
           st.connecting = false; return;
         }
         st.port = +m[1]; log('debug port ' + st.port);
         attach(ip || '127.0.0.1', st.port, 60);
       }); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
     }
-    // our UI asks and then exits; if it is still up, close it ourselves ("0 debug" hangs on a running app)
-    function killThen(next) {
-      log('sdb kill ' + APP);
-      try { shell('0 kill ' + PKG, function (t) { return /kill|terminat|not running|fail/i.test(t); }, function (t, why) { log('kill (' + why + '): ' + t.replace(/\s+/g, ' ').slice(0, 120)); setTimeout(next, 1200); }); }
-      catch (e) { log('kill exception ' + e.message); setTimeout(next, 1200); }
+    // our UI asks and then exits; "0 debug" hangs while it still runs. Never "0 kill <pkg>": it also
+    // kills this service (same package). The TV's REST closes just the UI app.
+    function closeUi(next) {
+      log('close UI (REST)');
+      tvApp('DELETE', function (j) { log('close: ' + JSON.stringify(j)); setTimeout(next, 300); });
     }
-    (function waitClosed() {
-      try {
-        tizen.application.getAppsContext(function (ctx) {
-          var running = ctx.some(function (a) { return a.appId === APP; });
-          if (running && ++n < 20) return setTimeout(waitClosed, 150);
-          if (running) killThen(function () { debugLaunch(false); }); else debugLaunch(false);
-        }, function (e) { log('appsContext ' + (e && e.message)); setTimeout(function () { debugLaunch(false); }, 1500); });
-      } catch (e) { log('appsContext ' + e.message); setTimeout(function () { debugLaunch(false); }, 1500); }
-    })();
+    function waitClosed(n, next) {
+      tvApp('GET', function (j) {
+        var running = j ? j.running : null;
+        if (n === 0 || running === null) log('UI running: ' + running);
+        if (running !== false && n < 25) return setTimeout(function () { waitClosed(n + 1, next); }, 120);
+        if (running !== false && n < 26) return closeUi(function () { waitClosed(n + 1, next); });
+        log('UI closed after ' + n + ' checks (' + running + ')'); next();
+      });
+    }
+    waitClosed(0, function () { debugLaunch(false); });
     cb(true);
   });
 }

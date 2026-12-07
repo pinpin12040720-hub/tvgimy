@@ -50,7 +50,7 @@ function pkt(cmd, a0, a1, data) {
   b.writeUInt32LE(c, 0); b.writeUInt32LE(a0, 4); b.writeUInt32LE(a1, 8); b.writeUInt32LE(d.length, 12); b.writeUInt32LE(sum, 16); b.writeUInt32LE((0xFFFFFFFF - c) >>> 0, 20);
   d.copy(b, 24); return b;
 }
-function shell(cmd, onText, done) {
+function shell(cmd, onText, done, ms) {
   var s = net.connect(26101, '127.0.0.1'), buf = balloc(0), text = '', fin = false;
   function end(why) { if (fin) return; fin = true; try { s.end(); } catch (e) {} done(text, why); }
   s.on('connect', function () { log('sdb connected'); s.write(pkt('CNXN', 0x01000000, 4096, 'host::')); });
@@ -67,7 +67,7 @@ function shell(cmd, onText, done) {
   });
   s.on('error', function (e) { log('sdb ' + e.message); end('error'); });
   s.on('close', function () { end('socket closed'); });
-  setTimeout(function () { end('timeout'); }, 20000);
+  setTimeout(function () { end('timeout'); }, ms || 20000);
 }
 
 // ---- minimal WebSocket client (DevTools)
@@ -159,7 +159,7 @@ function relaunchInDebug(cb) {
         }
         st.port = +m[1]; log('debug port ' + st.port);
         attach(ip || '127.0.0.1', st.port, 60);
-      }); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
+      }, retry ? 15000 : 6000); } catch (e) { log('sdb exception ' + (e && e.stack || e)); st.connecting = false; }
     }
     // our UI asks and then exits; "0 debug" hangs while it still runs. Never "0 kill <pkg>": it also
     // kills this service (same package). The TV's REST closes just the UI app.
@@ -176,7 +176,8 @@ function relaunchInDebug(cb) {
         log('UI closed after ' + n + ' checks (' + running + ')'); next();
       });
     }
-    waitClosed(0, function () { debugLaunch(false); });
+    // the REST "running" flag misses a UI that is still on its way out: close it in any case
+    setTimeout(function () { closeUi(function () { waitClosed(0, function () { debugLaunch(false); }); }); }, 400);
     cb(true);
   });
 }

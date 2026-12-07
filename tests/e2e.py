@@ -6,6 +6,7 @@ usage: python -I tests/e2e.py <site-url> <outdir> [--dns 76.76.2.2]
 import json, os, sys, time
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOD = open(os.path.join(ROOT, "dist", "loader.js" if "--loader" in sys.argv else "tvgimy.js"), encoding="utf-8").read()
@@ -157,6 +158,16 @@ with sync_playwright() as p:
     info = page.evaluate("()=>window.__tvgimy?{v:window.__tvgimy.version,top:window.__tvgimy.isTop,ui:!!document.getElementById('tvgimy-ui')}:null")
     check("module_loaded_top", info and info["top"] and info["ui"], info)
     page.screenshot(path=f"{out}/1_home.png")
+
+    # 1b. Return on the first page (劇迷 TV opens the site with location.replace) → app exit signal, stays put
+    cons = []
+    page.on("console", lambda m: cons.append(m.text))
+    # (this tab has about:blank behind the site; history.length never shrinks, so on the TV "nothing
+    # behind" looks like history.back() doing nothing — emulate exactly that)
+    page.evaluate("history.back=function(){}"); u0 = page.url
+    page.keyboard.press("Escape"); page.wait_for_timeout(1500)  # (time.sleep would hold back console events)
+    check("return_on_first_page_exits", "__tvgimy_exit__" in cons and page.url == u0, {"cons": [c for c in cons if "tvgimy" in c][-3:], "url": page.url})
+    page.evaluate("(delete history.back, 1)")
 
     # 2. focus mode navigation with arrows
     for k in ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowDown"]:

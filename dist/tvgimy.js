@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.3';
+  var VERSION = '0.3.4';
   // 劇迷 TV app: its webview denies storage to third-party frames (gimyai's player on v.attzy.com reads
   // localStorage and dies without it) — give such frames an in-memory stand-in
   ['localStorage', 'sessionStorage'].forEach(function (name) {
@@ -1327,9 +1327,8 @@
         }
         if (onPlayPage() && Date.now() - backArm > 2500) { backArm = Date.now(); toast('再按一次返回 回上一頁'); return true; }
         backArm = 0;
-        if (history.length > 1) { history.back(); return true; }
-        try { if (window.tizen && tizen.application) { tizen.application.getCurrentApplication().exit(); return true; } } catch (e) {}
-        return false;
+        goBackOrExit();
+        return true;
     }
     if (k >= 37 && k <= 40) {
       var d = k === KEY.LEFT ? 'L' : k === KEY.RIGHT ? 'R' : k === KEY.UP ? 'U' : 'D';
@@ -1341,6 +1340,20 @@
     return handled;
   }
   var backArm = 0;
+  // Return on the first page closes the app. history.length never shrinks, so try going back and see
+  // whether this page starts to leave; if not, there is nothing behind it.
+  function goBackOrExit() {
+    var leaving = false, u = location.href;
+    function mark() { leaving = true; }
+    ['beforeunload', 'pagehide', 'popstate', 'hashchange'].forEach(function (n) { window.addEventListener(n, mark, { once: true }); });
+    if (history.length > 1) history.back();
+    setTimeout(function () { if (!leaving && location.href === u) appExit(); }, history.length > 1 ? 800 : 0);
+  }
+  function appExit() {
+    log('exit', location.href);
+    try { if (window.tizen && tizen.application) { tizen.application.getCurrentApplication().exit(); return; } } catch (e) {}
+    try { console.info('__tvgimy_exit__'); } catch (e) {} // 劇迷 TV: its service closes the app
+  }
   function onPlayPage() { return vs.d > 0 || /\/(video|play)\//.test(location.pathname); }
   function shortEnter() {
     if (state.mode === 'cursor' && !(state.fs && osd.on)) { cursorClick(); return; }
@@ -1425,7 +1438,7 @@
   }
 
   // ---------------------------------------------------------------- boot
-  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink, nextCd: function () { return !!nextCd; }, hist: function () { return store.get('hist', []); }, histSave: histSave, skip: function () { return skipGet(); }, skipSet: skipSet, introDone: function () { return introDone; }, goEp: goEp, _x: { histPrune: histPrune, histShows: histShows, merge: MERGE, isDone: isDone } };
+  window.__tvgimy = { version: VERSION, state: state, setMode: setMode, setFs: setFs, moveFocus: moveFocus, getFocus: function () { return focusEl; }, cursor: cur, onKey: onKey, menuLabels: function () { return menuItems.map(function (m) { return m.label; }); }, menuView: function () { return menuView; }, bar: bar, openBar: openBar, keyDbg: function () { return { enterDown: enterDown, enterLong: enterLong, keys: keyTrace.slice() }; }, log: function () { return state.events.slice(); }, isTop: IS_TOP, osd: osd, vs: function () { return vs; }, epLink: epLink, nextCd: function () { return !!nextCd; }, hist: function () { return store.get('hist', []); }, histSave: histSave, skip: function () { return skipGet(); }, skipSet: skipSet, introDone: function () { return introDone; }, goEp: goEp, goBackOrExit: goBackOrExit, _x: { histPrune: histPrune, histShows: histShows, merge: MERGE, isDone: isDone } };
   if (IS_TOP) {
     try {
       var hm = location.hash.match(/^#tvgimy=(.*)$/);

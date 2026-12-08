@@ -98,13 +98,17 @@ def shot(name):
 
 
 VSET = "(function(){var v=document.querySelector('video');if(!v||!(v.duration>300))return 0;var x=%s;v.currentTime=x;var p=v.play();if(p&&p.catch)p.catch(function(){});return 1})()"
+# the viewer's own rate/mode (localStorage is per site): read them before anything below changes them
+from urllib.parse import urlparse
+USER = js("({rate:localStorage.getItem('tvgimy.rate'),mode:localStorage.getItem('tvgimy.mode')})") if js("location.host") == urlparse(PLAY).netloc else None
 # clean start: no leftover fullscreen / cursor / pending fullscreen from a previous run
 js("(function(){var t=window.__tvgimy;if(!t)return 0;localStorage.setItem('tvgimy.fsNext','0');if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
 print("start", js(ST))
 js(f"location.href='{PLAY}'")
 time.sleep(15)
 # clean start on THIS site (localStorage is per site); keep the viewer's own rate/mode to restore later
-USER = js("({rate:localStorage.getItem('tvgimy.rate'),mode:localStorage.getItem('tvgimy.mode')})")
+if USER is None:
+    USER = js("({rate:localStorage.getItem('tvgimy.rate'),mode:localStorage.getItem('tvgimy.mode')})")
 print("user prefs", USER, flush=True)
 js("(function(){var t=window.__tvgimy;localStorage.setItem('tvgimy.fsNext','0');localStorage.setItem('tvgimy.rate','1');if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")
 jsall("(function(){var v=document.querySelector('video');if(!v)return 0;v.playbackRate=1;return 1})()")

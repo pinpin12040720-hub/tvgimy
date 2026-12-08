@@ -120,6 +120,10 @@ TizenBrew 只從 jsDelivr（`gh/<user>/<repo>` 或 `npm/<pkg>`）載模組 → �
 - **返回離開**：`history.length` 不會變小，所以改成「先 `history.back()`，0.8 秒內這頁沒開始離開就表示前面沒東西了 → 離開 App」。TizenBrew 用 `tizen` 關；劇迷 TV 的網站頁面沒有 `tizen`，改送 console 訊號 `__tvgimy_exit__` 由 App 服務關閉。
 - **CSS `inset` 相容**：電視的 Chromium 69 不認得 `inset`（87 才有）。gimyai 2026-11 換成 `v.attzy.com/pe` 外殼後，播放器 iframe 用 `position:absolute; inset:0` 排版 → 在電視上變 0×0，影片在看不見的 frame 裡播、控制列抓不到進度。模組在不支援的瀏覽器上把頁面 CSS 原文裡的 `inset` 轉成 top/right/bottom/left 補回去（TizenBrew 一樣受惠）。
 
+## 0.3.6（2026-12-08）
+- **自動跳片頭被網站拉回**：gimyai 的播放器會在我們跳到片頭結束後約 2 秒，才還原它自己記的進度（例如 0:36），又把畫面拉回片頭裡。現在跳過後 12 秒內如果被拉回片頭範圍、而且這期間沒按過遙控器，就再跳一次（最多兩次）；按 ◀ 倒回不受影響。
+- 實機（劇迷 TV 2.1.7）：gimyai tv_live 全過、launch_suite 全過（點圖示→開站約 2.1 秒；服務沒在跑時約 5 秒）。
+
 ## 劇迷 TV（獨立 App，app/）
 電視主畫面有自己的 icon，不用再開 TizenBrew。原理同 TizenBrew：App 自帶背景服務（Tizen wrt-service，Node 4），用電視本機 sdbd（127.0.0.1:26101，需開發者模式、主機 IP 127.0.0.1）`0 debug` 把自己以偵錯模式重開，再經 DevTools 在每個 http(s) frame 執行 `dist/loader.js`，然後開 gimytv。
 - 建置：`python app/build.py`（需 node、tizen.js、`~/kenneth/tizen-cert` 作者憑證；`app/make_cert.js` 產生憑證——tizen.js 1.0.1 的 create-tizen-cert 會把 CA 私鑰包進 p12，簽出來電視會說 Signed with wrong key）。

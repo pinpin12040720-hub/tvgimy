@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.5';
+  var VERSION = '0.3.6';
   // 劇迷 TV app: its webview denies storage to third-party frames (gimyai's player on v.attzy.com reads
   // localStorage and dies without it) — give such frames an in-memory stand-in
   ['localStorage', 'sessionStorage'].forEach(function (name) {
@@ -853,9 +853,13 @@
     if (s.p && osd.on) armOsd(); // paused: keep it up
   }
   // intro: auto-skip once per page (or a 「跳過片頭」 pill that takes OK, if auto is off)
-  var introDone = false, skipPill = null;
+  var introDone = false, skipPill = null, skipAt = 0, reskips = 0, keyAt = 0;
   function introCheck(s) {
     var m = skipGet();
+    // the site's own player may restore its saved spot a moment after we skipped (gimyai: ~2 s later) and
+    // pull playback back into the intro: skip again, unless the viewer pressed a key since (◀ to rewind)
+    if (introDone && skipAt && m && m.i && Date.now() - skipAt < 12000 && keyAt < skipAt && reskips < 2 && s.d >= 120 &&
+        s.t >= (m.is || 0) && s.t < m.i - 3) { reskips++; log('skipintro-again', Math.round(s.t)); skipIntro(); return; }
     if (!m || !m.i || introDone || s.d < 120) { if (skipPill && (!m || s.t >= (m && m.i || 0))) hidePill(); return; }
     var is = m.is || 0;
     if (s.t < is || s.t >= m.i - 3) { if (skipPill) hidePill(); if (s.t >= m.i - 3 && playMs > 5000) { introDone = true; log('intro-past', Math.round(s.t)); } return; } // watched past it
@@ -871,7 +875,7 @@
   function hidePill() { if (skipPill) { try { skipPill.parentNode.removeChild(skipPill); } catch (e) {} skipPill = null; } }
   function skipIntro() {
     var m = skipGet(); if (!m || !m.i) return;
-    introDone = true; hidePill(); stopNextCd();
+    introDone = true; skipAt = Date.now(); hidePill(); stopNextCd();
     video('seekTo', m.i); vs.t = m.i; vs.at = Date.now();
     toast('⏭ 已跳過片頭 → ' + fmtT(m.i) + '　（◀ 可倒回）', 3500); log('skipintro', m.i);
   }
@@ -1271,6 +1275,7 @@
   }
   function onKey(type, k, repeat, ev) {
     keyTrace.push(type.charAt(3) + k + (repeat ? 'r' : '') + (ev ? '' : 'f')); if (keyTrace.length > 30) keyTrace.shift();
+    if (type === 'keydown') keyAt = Date.now();
     var handled = true;
     if (type === 'keyup') {
       if (k === KEY.LEFT) cursorDir('L', false); else if (k === KEY.RIGHT) cursorDir('R', false);

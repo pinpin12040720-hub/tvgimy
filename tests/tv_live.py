@@ -276,42 +276,23 @@ mine = js("(function(){var m=location.pathname.match(/(\d+)/)[1];return window._
 check("continue_watching_keeps_shows", isinstance(shows, list) and "測試劇 第1集" in shows and isinstance(mine, int) and mine <= 3, {"shows": shows, "this_show_entries": mine})
 js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u.indexOf('/video/1-1.html')<0&&h.t.indexOf('binge')!==0})));return 1})()")
 if not js("window.__tvgimy.state.fs"): chdown(); time.sleep(2)
-STRIP = "(function(){addEventListener('beforeunload',function(){var u=location.href.split('#')[0],a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})))});return 1})()"
-js("(function(){window.__tvgimy.skipSet({i:90,is:0,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
-js(STRIP); js("location.reload()"); time.sleep(9)
-# the site's own player may restore a spot past the intro (gimyai: paused there): start from 0:03
-s = js(ST)
-early = js("(function(){var a=JSON.parse(localStorage.getItem('tvgimy.log')||'[]'),i=a.length-1;while(i>=0&&!(a[i].type==='loaded'&&/ top$/.test(a[i].detail)))i--;return a.slice(i).some(function(e){return e.type==='skipintro'})})()")
-if early is not True and ((s.get("vs") or {}).get("t", 0) > 60 or (s.get("vs") or {}).get("p")):
-    jsall(VSET % "3")  # (if it already skipped while the site restored its spot, pulling back would undo that)
-time.sleep(6)
-s = js(ST)
-lg = js("JSON.parse(localStorage.getItem('tvgimy.log')||'[]').slice(-12).map(function(e){return e.type+' '+e.detail})")
-check("intro_auto_skipped", (s.get("vs") or {}).get("t", 0) >= 85 and isinstance(lg, list) and "skipintro 90" in lg, {"vs": s.get("vs"), "log": lg})
-js("(function(){localStorage.setItem('tvgimy.autoskip','false');return 1})()")
-# an episode never played here: the site's own player would otherwise restore a spot past the intro
-fresh = js("window.__tvgimy.epLink(1)")
-js("(function(u){var a=JSON.parse(localStorage.getItem('tvgimy.hist')||'[]');localStorage.setItem('tvgimy.hist',JSON.stringify(a.filter(function(h){return h.u!==u})));return 1})(%s)" % json.dumps(fresh.split("#")[0]))
-js("location.href=%s" % json.dumps(fresh)); pill = False; moved = False
-for _ in range(30):
-    time.sleep(1)
-    pill = js("!!document.getElementById('tvgimy-skip')")
-    if pill is True: break
-    v = (js(ST) or {}).get("vs") or {}
-    if not moved and v.get("d", 0) > 300 and (v.get("t", 0) > 60 or v.get("p")):
-        jsall(VSET % "3"); moved = True  # the site restored a later spot / waits for play
-key("KEY_ENTER"); time.sleep(4)
-s = js(ST)
-check("skip_intro_button_real_ok", pill is True and (s.get("vs") or {}).get("t", 0) >= 85, {"pill": pill, "url": fresh, "vs": s.get("vs")})
-js("(function(){window.__tvgimy.skipSet({i:null,is:null,o:null});localStorage.setItem('tvgimy.autoskip','true');return 1})()")
-js(STRIP); js("location.reload()"); time.sleep(20)
-if not js("window.__tvgimy.state.fs"): js("window.__tvgimy.setFs(true)"); time.sleep(1)
-jsall(VSET % "3"); time.sleep(3)
-js("(function(){var t=window.__tvgimy;if(t.osd.on)t.onKey('keydown',10009,false);return 1})()"); time.sleep(1)
+# 0.3.7: intro/outro marks are off (the sites have none; hand marking was not worth it): no skip, no learning, no button
+js("(function(){var t=window.__tvgimy;if(!t.state.fs)t.setFs(true);if(!t.osd.on)t.onKey('keydown',13,false),t.onKey('keyup',13,false);return 1})()"); time.sleep(1.5)
+osdtxt = js("(function(){var o=document.getElementById('tvgimy-osd');return o?o.textContent:''})()")
+js("window.__tvgimy.skipSet({i:90,is:0})")
 for _ in range(5): key("KEY_RIGHT")
-time.sleep(6)
-sk = js("window.__tvgimy.skip()")
-check("intro_learned_from_real_keys", isinstance(sk, dict) and 30 <= (sk.get("i") or 0) <= 90, {"skip": sk, "log": js(ST).get("log")})
+time.sleep(7)
+check("no_intro_feature", js("window.__tvgimy.skip()") is None and isinstance(osdtxt, str) and "片頭" not in osdtxt and "片尾" not in osdtxt
+      and not any("learnintro" in x or "skipintro" in x for x in (js(ST).get("log") or [])), {"osd": osdtxt[:200] if isinstance(osdtxt, str) else osdtxt})
+# 0.3.7: in the full-screen player a long OK (or a keyup the busy page delivers late) must not open the top list
+js("(function(){var t=window.__tvgimy;if(!t.osd.on)t.onKey('keydown',13,false),t.onKey('keyup',13,false);t.onKey('keydown',13,false);return 1})()")
+time.sleep(1.2)
+s1 = js("(function(){var t=window.__tvgimy;t.onKey('keyup',13,false);return {bar:!!t.state.bar,fs:t.state.fs}})()")
+check("long_ok_in_fs_no_top_list", isinstance(s1, dict) and not s1.get("bar") and s1.get("fs"), s1)
+js("(function(){var t=window.__tvgimy;if(t.state.bar)t.onKey('keydown',10009,false);t.setFs(false);return 1})()"); time.sleep(1)
+js("window.__tvgimy.onKey('keydown',13,false)"); time.sleep(1.2)
+s2 = js("(function(){var t=window.__tvgimy;var b=!!t.state.bar;t.onKey('keyup',13,false);if(t.state.bar)t.onKey('keydown',10009,false);return {bar:b}})()")
+check("long_ok_outside_fs_opens_list", isinstance(s2, dict) and s2.get("bar"), s2)
 # leave no test traces: this show's marks, the setting, the test show's history
 js("(function(){var k=location.host+':'+(location.pathname.match(/(\d+)/)||[])[1];var a=JSON.parse(localStorage.getItem('tvgimy.skip')||'{}');delete a[k];localStorage.setItem('tvgimy.skip',JSON.stringify(a));localStorage.removeItem('tvgimy.autoskip');return k})()")
 js("(function(){var t=window.__tvgimy;if(t.state.fs)t.setFs(false);if(t.state.mode!=='focus')t.setMode('focus');return 1})()")

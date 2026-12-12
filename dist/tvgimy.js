@@ -10,7 +10,7 @@
   'use strict';
   if (window.__tvgimy) return;
   if (!/^https?:$/.test(location.protocol)) return; // not TizenBrew's own UI / local pages
-  var VERSION = '0.3.6';
+  var VERSION = '0.3.7';
   // 劇迷 TV app: its webview denies storage to third-party frames (gimyai's player on v.attzy.com reads
   // localStorage and dies without it) — give such frames an in-memory stand-in
   ['localStorage', 'sessionStorage'].forEach(function (name) {
@@ -48,6 +48,9 @@
     PAGEUP: 33, PAGEDOWN: 34, F1: 112, F2: 113, F3: 114, F4: 115
   };
   var LONG_PRESS_MS = 650;
+  // intro/outro marks per show: the sites have none, and marking/learning by hand was not worth it
+  // (user, 2026-12-12) → off. Stored marks are kept but ignored; the next-episode countdown uses the last 10 s.
+  var SKIP_MARKS = false;
 
   // ---------------------------------------------------------------- state / log
   var store = {
@@ -725,7 +728,6 @@
     { id: 'prev', label: function () { return '|◀ 上一集'; }, run: function () { goEp(-1); } },
     { id: 'next', label: function () { return '下一集 ▶|'; }, run: function () { goEp(1); } },
     { id: 'cur', label: function () { return state.mode === 'cursor' ? '關閉游標' : '游標'; }, run: function () { var m = state.mode === 'cursor' ? 'focus' : 'cursor'; hideOsd(); setMode(m); } },
-    { id: 'mark', label: function () { return curT() < (vs.d || 0) / 2 ? '⏭ 片頭到這' : '⏭ 片尾從這'; }, run: function () { markHere(); } },
     { id: 'fav', label: function () { return favIndex(location.href) >= 0 ? '★ 已收藏' : '☆ 收藏'; }, run: function () { toggleFav(); } },
     { id: 'exit', label: function () { return '離開全螢幕'; }, run: function () { setFs(false); } }
   ];
@@ -768,8 +770,9 @@
     });
   }
   // ---- intro / outro per show (Netflix 「跳過片頭」): {i: intro end (s), is: intro start, o: outro length before the end (s)}
-  function skipGet(k) { return store.get('skip', {})[k || seriesKey(pageUrl())] || null; }
+  function skipGet(k) { if (!SKIP_MARKS) return null; return store.get('skip', {})[k || seriesKey(pageUrl())] || null; }
   function skipSet(patch, k) {
+    if (!SKIP_MARKS) return;
     var all = store.get('skip', {}); k = k || seriesKey(pageUrl());
     var m = all[k] || {}; for (var f in patch) { if (patch[f] === null) delete m[f]; else m[f] = patch[f]; }
     m.at = Date.now(); all[k] = m; store.set('skip', all);
@@ -882,6 +885,7 @@
   // learn the intro from the remote: forward seeks that start in the first 5 minutes and settle by 7 min
   var learn = null;
   function learnSeek(from, to) {
+    if (!SKIP_MARKS) return;
     if (!vs.d || vs.d < 600 || skipGet() && skipGet().i) { learn = null; return; }
     if (!learn) { if (from > 300) return; learn = { from: from }; }
     learn.to = to; clearTimeout(learn.tm);
@@ -895,6 +899,7 @@
   }
   // 下一集 pressed in the credits: remember where this show's outro starts
   function learnOutro() {
+    if (!SKIP_MARKS) return;
     if (!vs.d || vs.d < 600) return;
     var t = curT(), rem = vs.d - t, m = skipGet();
     if (m && m.o) return;
@@ -1091,7 +1096,7 @@
     menuItems.push({ label: '我的最愛（' + store.get('fav', []).length + '）…', act: function () { openMenu('fav'); } });
     menuItems.push({ label: isFav ? '☆ 從我的最愛移除這頁' : '★ 加入我的最愛', act: function () { toggleFav(); renderMenu(); } });
     menuItems.push({ label: '播放倍速：' + store.get('rate', 1) + 'x …', act: function () { openMenu('speed'); } });
-    if (onPlayPage()) menuItems.push({ label: '跳過片頭／片尾：' + skipDesc(skipGet()) + ' …', act: function () { openMenu('skip'); } });
+    if (onPlayPage() && SKIP_MARKS) menuItems.push({ label: '跳過片頭／片尾：' + skipDesc(skipGet()) + ' …', act: function () { openMenu('skip'); } });
     menuItems.push({ label: '＋ 新分頁', act: function () { newTab(siteHome()); } });
     HOME_SITES.forEach(function (s) { menuItems.push({ label: '前往 ' + s.name, act: function () { nav(s.url); } }); });
     store.get('recent', []).slice(0, 3).forEach(function (u) { menuItems.push({ label: '最近：' + u.replace(/^https?:\/\//, '').slice(0, 40), act: function () { nav(u); } }); });
@@ -1262,7 +1267,7 @@
   }
 
   // ---------------------------------------------------------------- key handling (top)
-  var enterDown = 0, enterDownTs = 0, enterLong = false, enterTimer = null;
+  var enterDown = 0, enterDownTs = 0, enterLong = false, enterTimer = null, enterNoLong = false;
   function isTyping() { var a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable) && !(a.closest && a.closest('#tvgimy-ui') && menuView !== 'url'); }
 
   var keyTrace = [];
@@ -1284,7 +1289,7 @@
         clearTimeout(enterTimer); enterDown = 0;
         // main thread may have been busy: judge by the events' own timestamps too
         var upAt = evAt(ev), held = (enterDownTs && upAt) ? upAt - enterDownTs : 0;
-        if (!enterLong && !state.menu && !state.bar) { if (held >= LONG_PRESS_MS) openBar(); else shortEnter(); }
+        if (!enterLong && !state.menu && !state.bar) { if (held >= LONG_PRESS_MS && !enterNoLong) openBar(); else shortEnter(); }
         enterLong = false;
         return true;
       }
@@ -1309,7 +1314,10 @@
       case KEY.ENTER:
         if (repeat || enterDown) return true;
         enterDown = Date.now(); enterDownTs = evAt(ev); enterLong = false;
-        enterTimer = setTimeout(function () { enterLong = true; openBar(); }, LONG_PRESS_MS);
+        // full-screen player: OK works the bottom controls, and a slow press there (or a keyup delayed by a
+        // busy main thread) kept opening the top list → no long press here (the list: red key, or leave fs)
+        enterNoLong = !!state.fs;
+        if (!enterNoLong) enterTimer = setTimeout(function () { enterLong = true; openBar(); }, LONG_PRESS_MS);
         return true;
       case KEY.CHUP: case KEY.GREEN: case KEY.F2: case KEY.PAGEUP:
         if (!repeat) setMode(state.mode === 'cursor' ? 'focus' : 'cursor'); return true;
